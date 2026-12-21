@@ -57,14 +57,32 @@ public sealed class MpvPlayer : IDisposable
     public bool IsAvailable => _handle != IntPtr.Zero;
     public string? InitError { get; private set; }
 
-    public void Initialize(IntPtr windowHandle)
+    public void Initialize(IntPtr windowHandle) => InitializeCore(windowHandle, headless: false);
+
+    /// <summary>无窗口实例：专供进度预览缩略图后台生成，不干扰主播放。</summary>
+    public void InitializeHeadless() => InitializeCore(IntPtr.Zero, headless: true);
+
+    private void InitializeCore(IntPtr windowHandle, bool headless)
     {
         try
         {
             _handle = mpv_create();
             if (_handle == IntPtr.Zero) { InitError = "mpv_create 失败"; return; }
-            SetOption("wid", windowHandle.ToInt64().ToString());
-            SetOption("vo", "gpu");
+            if (headless)
+            {
+                SetOption("vo", "null");
+                SetOption("ao", "null");
+                SetOption("pause", "yes");
+                SetOption("sub", "no");
+                SetOption("screenshot-format", "jpg");
+                SetOption("screenshot-jpeg-quality", "70");
+                SetOption("vd-lavc-threads", "2"); // 后台生成限线程，不抢主播放
+            }
+            else
+            {
+                SetOption("wid", windowHandle.ToInt64().ToString());
+                SetOption("vo", "gpu");
+            }
             SetOption("hwdec", "auto-safe");          // 硬解优先，不支持自动软解
             SetOption("osc", "no");                    // 不用 MPV 自带界面
             SetOption("input-default-bindings", "no"); // 按键全部由 TMPV 管
