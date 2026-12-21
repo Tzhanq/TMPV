@@ -85,8 +85,10 @@ public sealed class MpvHost : HwndHost
     /// 主窗文字/图标在父窗表面，透明度绝对不变。100% 时移除分层样式
     /// 恢复完全不透明（画面/流畅优先，默认不走分层路径）。</summary>
     private double _opacity = 1;
+    private int _appliedAlpha = -1; // 已应用 alpha 字节，相同不重复调分层 API 卡滑杆
     public void SetOpacity(double opacity)
     {
+        if (Math.Abs(_opacity - opacity) < 0.001 && _appliedAlpha >= 0) return;
         _opacity = opacity;
         ApplyOpacity();
     }
@@ -99,7 +101,11 @@ public sealed class MpvHost : HwndHost
         const int GWL_EXSTYLE = -20;
         const long WS_EX_LAYERED = 0x00080000;
         long ex = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
-        if (opacity >= 0.999)
+        int alphaByte = opacity >= 0.999 ? 255
+            : (int)Math.Round(Math.Clamp(opacity, 0.2, 1.0) * 255);
+        if (alphaByte == _appliedAlpha) return; // 同 alpha 不重复分层合成
+        _appliedAlpha = alphaByte;
+        if (alphaByte >= 255)
         {
             if ((ex & WS_EX_LAYERED) != 0)
             {
@@ -111,8 +117,7 @@ public sealed class MpvHost : HwndHost
         {
             if ((ex & WS_EX_LAYERED) == 0)
                 SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
-            SetLayeredWindowAttributes(_hwnd, 0,
-                (byte)Math.Round(Math.Clamp(opacity, 0.2, 1.0) * 255), 0x2); // LWA_ALPHA
+            SetLayeredWindowAttributes(_hwnd, 0, (byte)alphaByte, 0x2); // LWA_ALPHA
         }
     }
 
@@ -302,13 +307,14 @@ public sealed class MpvHost : HwndHost
             0, 0, 100, 100, hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         // STATIC 默认白底：最小化还原/重绘间隙会闪白屏，类背景改黑
         SetClassLongPtr(_hwnd, -10, CreateSolidBrush(0x000000)); // GCLP_HBRBACKGROUND
+        _appliedAlpha = -1; ApplyOpacity(); // 新句柄重新应用透明度
         return new HandleRef(this, _hwnd);
     }
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
         foreach (var (hwnd2, orig) in _origProcs) SetWindowLongPtr(hwnd2, -4, orig);
-        _origProcs.Clear();
+        _origProcs.Clear(); _appliedAlpha = -1;
         DestroyWindow(hwnd.Handle);
     }
 

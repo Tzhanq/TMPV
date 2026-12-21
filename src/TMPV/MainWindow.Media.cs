@@ -348,6 +348,7 @@ public partial class MainWindow
     {
         _rotate = ((degrees % 360) + 360) % 360;
         _mpv.SetString("video-rotate", _rotate.ToString());
+        _suppressFitUntil = DateTime.MinValue; // 旋转是明确画面操作，允许适配一次后重新锁死
         FitWindowToVideo(); // 旋转后宽高比互换，画面框同步适配
     }
 

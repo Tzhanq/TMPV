@@ -93,7 +93,7 @@ public sealed class SettingsWindow : Window
         var save = _saveBtn = new Button { Content = L.T("保存"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
             Foreground = Brushes.White };
         save.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
-        save.Click += (_, _) => { _s.Save(); _main.ApplyTheme(); Close(); };
+        save.Click += (_, _) => { _s.Save(); Close(); }; // 设置均已即时生效，保存不再全量重刷主题卡一下
         footer.Children.Add(restore); footer.Children.Add(cancel); footer.Children.Add(save);
         Grid.SetRow(footer, 1);
         root.Children.Add(footer);
@@ -316,24 +316,28 @@ public sealed class SettingsWindow : Window
             Value = Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 100, VerticalAlignment = VerticalAlignment.Center };
         var opacityText = new TextBlock { Text = $"{opacitySlider.Value:0}%", Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center, Width = 44 };
-        // 拖动卡顿根源：每像素都写盘 Save + 全量 ApplyTheme（解码背景图等）。
-        // 改为文字即时、应用合并防抖 90ms、松手立即落盘，拖动跟手不卡。
-        var opacityTimer = new System.Windows.Threading.DispatcherTimer
-            { Interval = TimeSpan.FromMilliseconds(90) };
-        opacityTimer.Tick += (_, _) =>
-        {
-            opacityTimer.Stop(); _s.Save(); _main.ApplyTheme(light: true);
-        };
+        // 拖动流畅根治：拖动中只更新数值 + 原地改刷子 alpha（轻量路径），
+        // 绝不写盘 Save（JSON 全量序列化+落盘）、绝不换资源刷子全树失效、
+        // 绝不防抖排队等 90ms 才动。松手才保存一次；保存后再拖同样跟手。
+        bool opacityDirty = false;
         opacitySlider.ValueChanged += (_, _) =>
         {
-            _s.FrameOpacity = opacitySlider.Value / 100.0;
-            opacityText.Text = $"{opacitySlider.Value:0}%";
-            opacityTimer.Stop(); opacityTimer.Start();
+            double v = Math.Round(opacitySlider.Value);
+            if (Math.Abs(_s.FrameOpacity * 100 - v) < 0.5) return; // 同一整数百分比不重复应用
+            _s.FrameOpacity = v / 100.0;
+            opacityText.Text = $"{v:0}%";
+            opacityDirty = true;
+            _main.ApplyTheme(light: true);
         };
-        opacitySlider.PreviewMouseUp += (_, _) =>
+        void SaveOpacity()
         {
-            opacityTimer.Stop(); _s.Save(); _main.ApplyTheme(light: true);
-        };
+            if (!opacityDirty) return;
+            opacityDirty = false;
+            _s.Save();
+        }
+        opacitySlider.PreviewMouseUp += (_, _) => SaveOpacity();
+        opacitySlider.LostMouseCapture += (_, _) => SaveOpacity();
+        opacitySlider.LostKeyboardFocus += (_, _) => SaveOpacity();
         opacityRow.Children.Add(opacitySlider); opacityRow.Children.Add(opacityText);
         Row("整体透明度", opacityRow);
         Note("注：整体透明度含顶栏、底栏、播放列表与中间视频画面同步透明；文字信息透明度不改变。");

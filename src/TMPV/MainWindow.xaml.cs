@@ -69,7 +69,9 @@ public partial class MainWindow : Window
     private bool _suppressNextClickUp;
     private bool _playlistVisible = true;
     private bool _playlistDesired = true; // 连点只翻转目标状态，队列逐个呈现不叠帧闪烁
-    private bool _playlistBusy;
+    private bool _chromeToggle; // 边框/列表切换进行中：视频小窗锁死，不被中间布局牵动
+    private bool _videoPinned; // 视频小窗位置大小已锁定（全屏/拖动/缩放/新视频才解锁跟随）
+    private bool _fitDoneForFile; // 本文件已适配一次，不再延迟反复改视频尺寸
     private bool _borderlessPlaylistWasVisible; // 中键前列表状态，退出原样恢复
     private DateTime _suppressFitUntil = DateTime.MinValue;
     private bool _isSizing;               // 用户拖动缩放中：周期适配不许插手打架
@@ -229,6 +231,10 @@ public partial class MainWindow : Window
             }
             else if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
                 ScheduleRedraw();
+            // 用户最大化/还原：视频正常跟随解锁；边框切换引起的最大化变化不解锁
+            if (!_chromeToggle && WindowState != WindowState.Minimized &&
+                _lastWindowState != WindowState.Minimized && _lastWindowState != WindowState)
+            { UnpinVideoSize(); _host.SyncAndRedraw(); } // 最大化/还原视频跟随，同步一次
             _lastWindowState = WindowState;
             MaxIcon.Data = FrozenGeometry(
             WindowState == WindowState.Maximized
@@ -237,7 +243,7 @@ public partial class MainWindow : Window
         };
         Activated += (_, _) =>
         {
-            _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
+            if (!_videoPinned) _host.SyncAndRedraw(); // 激活同步尺寸；视频锁定时不碰画面
             if (Keyboard.FocusedElement is not TextBox) Keyboard.Focus(this); // 焦点回主窗，Tab/快捷键才生效
         };
         SizeChanged += (_, _) => { ApplyWindowClip(); ScheduleRedraw(); };
@@ -491,14 +497,16 @@ public partial class MainWindow : Window
             _playlist[_currentIndex].DurationText = FormatTime(dur);
             PlaylistBox.Items.Refresh();
         }
-        FitWindowToVideo(); // 画面框跟随视频比例，无多余黑边（设置可关）
-        // FileLoaded 时 dwidth 可能还没就绪，延迟再适配两次，确保真正生效
-        foreach (int ms in new[] { 350, 900, 1800 })
-        {
-            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
-            t.Tick += (_, _) => { t.Stop(); FitWindowToVideo(); };
-            t.Start();
-        }
+        _fitDoneForFile = FitWindowToVideo(); // 新视频适配一次，之后视频小窗锁死
+        // FileLoaded 时宽高比可能还没就绪：只在没适配成功时延迟重试，
+        // 成功一次就停，绝不播放中反复改视频尺寸位置
+        if (!_fitDoneForFile)
+            foreach (int ms in new[] { 350, 900, 1800 })
+            {
+                var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+                t.Tick += (_, _) => { t.Stop(); if (!_fitDoneForFile) _fitDoneForFile = FitWindowToVideo(); };
+                t.Start();
+            }
         // 缩略图预生成延迟 3 秒再开始：刚打开视频先让主播放稳定，不抢解码造成卡顿/黑屏
         var thumbDelay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         thumbDelay.Tick += (_, _) => { thumbDelay.Stop(); StartThumbPregeneration(); };
@@ -647,17 +655,9 @@ public partial class MainWindow : Window
             if (_host.ShowEmpty && _loadingPath == null) _host.HideEmpty();
             else if (!_host.ShowEmpty && !_host.ShowCover) _host.EnsureChildVisible();
         }
-        if (_refreshCount % 4 == 2 && _s.FitWindowToVideo && !_isSizing && !_fullscreen && !_borderless &&
-            WindowState == WindowState.Normal && _host.ActualHeight > 0)
-        {
-            // 工具栏换行等布局变化后画面框比例偏了就再适配，黑边不残留
-            double want = VideoAspect(); // 视频实际宽高比通用计算，任何比例（含不常见比例）都适配
-            if (want > 0)
-            {
-                double have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.005) FitWindowToVideo(anchorTopLeft: true); // 0.5% 迟滞，防布局抖动反复缩放窗口又不残留可见黑边
-            }
-        }
+        // 不做周期比例适配：未全屏/未拖动/未缩放时，任何边框按钮操作都
+        // 不得改动视频小窗位置大小（周期 Fit 正是播放中画面被牵动的根源）。
+        // 适配只发生在新视频、旋转、用户拖动松手这三个明确时机。
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
         if (_tabOverlay && _refreshCount % 4 == 0) _mpv.ShowOverlayText(BuildMediaInfoText());
     }
@@ -1176,6 +1176,7 @@ public partial class MainWindow : Window
     /// <summary>语言即时切换：静态 XAML 文字按原始中文翻译，提示/状态/模式同步；所有窗口调用。</summary>
     internal void ApplyLanguage()
     {
+        _appliedLanguage = _s.Language;
         L.Set(_s.Language);
         TranslateTree(this);
         UpdateTooltips();
@@ -1218,82 +1219,128 @@ public partial class MainWindow : Window
     }
 
     // 主窗口四角跟全局圆角/方角：内容裁剪到圆角内，全屏/无边框不裁
+    private Size _lastClipSize; private bool _lastClipRounded;
     private void ApplyWindowClip()
     {
         bool rounded = _s.UiStyle != "Win10方角" && !_fullscreen && !_borderless &&
                        WindowState != WindowState.Maximized;
+        var size = new Size(ActualWidth, ActualHeight);
+        if (rounded == _lastClipRounded && size == _lastClipSize && RootGrid.Clip != null == rounded) return;
+        _lastClipRounded = rounded; _lastClipSize = size;
         RootGrid.Clip = rounded && ActualWidth > 0 && ActualHeight > 0
             ? new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight), 8, 8)
             : null;
     }
 
     private string? _bgImageLoadedPath; private ImageBrush? _bgImageBrush; // 背景图缓存，拖滑杆不反复解码
+    // 透明度滑杆流畅根治：边框刷子只创建一次、原地改 alpha。
+    // 旧做法每 tick 往 Application.Resources 塞 10 个新冻结刷子，整棵
+    // 视觉树（主窗+设置窗 Viewbox）全部失效重排重绘，再加写盘 Save，
+    // 拖一次保存后再拖就拖不动。原地改 Color 只重绘用到该刷子的表面。
+    private readonly Dictionary<string, SolidColorBrush> _frameBrushes = new();
+    private readonly Dictionary<string, Color> _staticBrushColors = new();
+    private bool? _lastDark; private bool? _lastRounded; private bool? _lastTransparent;
+    private (Color, Color, Color, Color)? _lastHostColors;
+    private string _appliedThemeSig = ""; private string _appliedLanguage = "";
+    private string ThemeSignature() =>
+        $"{ThemeHelper.IsDark(_s)}|{_s.AccentColor}|{Math.Clamp(_s.FrameOpacity, 0.2, 1.0):0.###}|{_s.BackgroundImage}|{_s.UiStyle}";
+    private void SetFrameBrush(string key, Color color)
+    {
+        if (_frameBrushes.TryGetValue(key, out var brush))
+        {
+            if (brush.Color != color) brush.Color = color; // 原地改 alpha，不换资源
+            return;
+        }
+        brush = new SolidColorBrush(color); // 不冻结：透明度要原地改；同 UI 线程创建共用安全
+        _frameBrushes[key] = brush;
+        Application.Current.Resources[key] = brush;
+    }
+    private void SetStaticBrush(string key, Color color)
+    {
+        if (_staticBrushColors.TryGetValue(key, out var old) && old == color) return; // 没变不换
+        _staticBrushColors[key] = color;
+        Application.Current.Resources[key] = FrozenBrush(color);
+    }
+    // 玻璃/背景只在跨过透明<->不透明门槛时切换，拖动中不反复设
+    // GlassFrameThickness（每次设都触发 DWM 外框重算=滑杆卡顿之一）
+    private void ApplyGlassAndBackground(bool transparent, double frameOpacity, Color bg)
+    {
+        if (_bgImageBrush != null) _bgImageBrush.Opacity = frameOpacity;
+        if (_lastTransparent == transparent) return;
+        _lastTransparent = transparent;
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (chrome != null)
+            chrome.GlassFrameThickness = transparent ? new Thickness(-1) : new Thickness(0);
+        if (PresentationSource.FromVisual(this) is HwndSource hs)
+            hs.CompositionTarget.BackgroundColor = transparent ? Colors.Transparent : bg;
+        if (transparent)
+        {
+            Background = Brushes.Transparent;
+            RootGrid.Background = _bgImageBrush != null && !string.IsNullOrEmpty(_s.BackgroundImage) &&
+                _bgImageLoadedPath == _s.BackgroundImage ? _bgImageBrush : Brushes.Transparent;
+        }
+        else
+        {
+            SetResourceReference(BackgroundProperty, "BgBrush");
+            if (string.IsNullOrEmpty(_s.BackgroundImage))
+                RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
+            else if (_bgImageBrush != null) RootGrid.Background = _bgImageBrush;
+        }
+    }
     internal void ApplyTheme(bool light = false)
     {
         bool dark = ThemeHelper.IsDark(_s);
-        var res = Application.Current.Resources;
         double frameOpacity = Math.Clamp(_s.FrameOpacity, 0.2, 1.0); // 整体透明度（含视频中间）
         var pal = ThemeHelper.ColorsOf(dark); // 色板单一来源，白天/夜晚只是分
         // 整体透明：所有底色/面板/中间区刷子带 alpha 同步透明；
         // 文字/次要文字/强调色永远不透明（alpha=255），绝对不随滑杆变。
         byte alpha = (byte)Math.Round(frameOpacity * 255);
-        SolidColorBrush Frame(Color c) => FrozenBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
-        res["BgBrush"] = Frame(pal.Bg);
-        res["PanelBrush"] = Frame(pal.Panel); // 白天苹果白（20% 时为 20% 不透明）
-        res["VideoBgBrush"] = FrozenBrush(Colors.Black); // mpv 画面内黑边纯黑
-        res["VideoAreaBrush"] = Frame(pal.VideoArea); // 中间底色苹果灰同步透明
-        res["TextBrush"] = FrozenBrush(pal.Text); // 文字信息透明度绝对不改变
-        res["MutedBrush"] = FrozenBrush(pal.Muted);
-        res["BorderBrush"] = Frame(pal.Border); // 分割线随整体透明
-        res["PanelBrush2"] = Frame(pal.Panel2);
-        res["HoverBrush"] = Frame(pal.Hover);
-        _host.SetOpacity(frameOpacity); // 视频画面子窗同步 alpha，文字不在子窗内
-        ThemeIcon.Data = FrozenGeometry(dark
-            ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
-            : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
-        try { res["AccentBrush"] = FrozenBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
-        catch { res["AccentBrush"] = FrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6)); } // 无效时也用新建冻结默认蓝，不留未冻结旧刷子
-        _host.SetColors(((SolidColorBrush)res["VideoAreaBrush"]).Color, // 空状态/遮挡中间底色与视频区一致：白天苹果灰、夜晚深灰，整版切换
-            ((SolidColorBrush)res["TextBrush"]).Color,
-            ((SolidColorBrush)res["MutedBrush"]).Color,
-            ((SolidColorBrush)res["AccentBrush"]).Color);
+        Color Frame(Color c) => Color.FromArgb(alpha, c.R, c.G, c.B);
+        SetFrameBrush("BgBrush", Frame(pal.Bg));
+        SetFrameBrush("PanelBrush", Frame(pal.Panel)); // 白天苹果白
+        SetFrameBrush("VideoAreaBrush", Frame(pal.VideoArea)); // 中间底色苹果灰同步透明
+        SetFrameBrush("BorderBrush", Frame(pal.Border)); // 分割线随整体透明
+        SetFrameBrush("PanelBrush2", Frame(pal.Panel2));
+        SetFrameBrush("HoverBrush", Frame(pal.Hover));
+        SetStaticBrush("VideoBgBrush", Colors.Black);
+        SetStaticBrush("TextBrush", pal.Text); // 文字信息透明度绝对不改变
+        SetStaticBrush("MutedBrush", pal.Muted);
+        Color accent;
+        try { accent = (Color)ColorConverter.ConvertFromString(_s.AccentColor); }
+        catch { accent = Color.FromRgb(0x3B, 0x82, 0xF6); }
+        SetStaticBrush("AccentBrush", accent);
+        _host.SetOpacity(frameOpacity); // 视频画面子窗同步 alpha（宿主内按 alpha 字节去重）
+        ApplyGlassAndBackground(frameOpacity < 0.999, frameOpacity, pal.Bg);
+        _appliedThemeSig = ThemeSignature();
+        if (light) return; // 拖透明滑杆轻量路径到此为止：只改 alpha，不做任何重活
+        bool chromeDirty = _lastDark != dark;
+        if (chromeDirty)
+        {
+            _lastDark = dark;
+            ThemeIcon.Data = FrozenGeometry(dark
+                ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
+                : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
+        }
+        var hostColors = (Frame(pal.VideoArea), pal.Text, pal.Muted, accent);
+        if (_lastHostColors != hostColors)
+        {
+            _lastHostColors = hostColors;
+            _host.SetColors(hostColors.Item1, hostColors.Item2, hostColors.Item3, hostColors.Item4);
+        }
         bool rounded = _s.UiStyle != "Win10方角";
         _host.Rounded = rounded;
-        res["CornerRadius"] = new CornerRadius(rounded ? 7 : 0);
-        res["TrackRadius"] = new CornerRadius(rounded ? 4 : 0);
-        res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
-        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null)
+        if (_lastRounded != rounded)
         {
-            chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
-            // 透明时整窗玻璃让 alpha 底色透出桌面；100% 关玻璃走不透明快路径。
-            // 不用 AllowsTransparency 分层主窗（曾致黑屏只有声音，画面优先）。
-            chrome.GlassFrameThickness = frameOpacity < 0.999
-                ? new Thickness(-1) : new Thickness(0);
+            chromeDirty = true;
+            _lastRounded = rounded;
+            var res = Application.Current.Resources;
+            res["CornerRadius"] = new CornerRadius(rounded ? 7 : 0);
+            res["TrackRadius"] = new CornerRadius(rounded ? 4 : 0);
+            res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome != null) chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
         }
-        // 主窗透明根源：Window/RootGrid 双层 BgBrush 把玻璃盖死，子窗能透主窗不能。
-        // 透明时两层都让开（Transparent），只剩各容器 alpha 底色透出桌面；
-        // 文字/图标刷子永远不透明。100% 恢复底色走不透明快路径。
-        bool transparent = frameOpacity < 0.999;
-        if (PresentationSource.FromVisual(this) is HwndSource hs)
-            hs.CompositionTarget.BackgroundColor = transparent ? Colors.Transparent : pal.Bg;
-        if (transparent)
-        {
-            Background = Brushes.Transparent;
-            if (_bgImageBrush != null && !string.IsNullOrEmpty(_s.BackgroundImage) &&
-                _bgImageLoadedPath == _s.BackgroundImage)
-            { _bgImageBrush.Opacity = frameOpacity; RootGrid.Background = _bgImageBrush; }
-            else RootGrid.Background = Brushes.Transparent;
-        }
-        else
-        {
-            SetResourceReference(BackgroundProperty, "BgBrush");
-            if (_bgImageBrush != null) _bgImageBrush.Opacity = 1;
-            if (string.IsNullOrEmpty(_s.BackgroundImage))
-                RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
-        }
-        if (light) return; // 拖透明滑杆轻量路径：只换刷子/玻璃/视频 alpha，不做重活
-        ThemeHelper.ApplyToAllWindows(); // 所有窗口标题栏/边框/圆角跟主题
+        if (chromeDirty) ThemeHelper.ApplyToAllWindows(); // 深浅/圆角真变了才刷所有窗口外框
         ApplyWindowClip();
         if (!string.IsNullOrEmpty(_s.BackgroundImage) && File.Exists(_s.BackgroundImage))
         {
@@ -1303,25 +1350,36 @@ public partial class MainWindow : Window
                 {
                     var img = new BitmapImage(new Uri(_s.BackgroundImage)); img.Freeze();
                     _bgImageBrush = new ImageBrush(img) { Stretch = Stretch.UniformToFill, Opacity = frameOpacity };
-                    _bgImageLoadedPath = _s.BackgroundImage; // 刷子不冻结：透明度要随滑杆变，图片本身已冻结
+                    _bgImageLoadedPath = _s.BackgroundImage; // 缓存复用，不反复解码大图
+                    _lastTransparent = null; // 背景图换了，玻璃/背景重新判定一次
+                    ApplyGlassAndBackground(frameOpacity < 0.999, frameOpacity, pal.Bg);
                 }
-                RootGrid.Background = _bgImageBrush; // 缓存复用，不反复解码大图卡滑杆
+                RootGrid.Background = _bgImageBrush;
             }
             catch { RootGrid.Background = null; }
         }
-        else RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
+        else
+        {
+            if (_bgImageBrush != null) { _bgImageBrush = null; _bgImageLoadedPath = null; _lastTransparent = null;
+                ApplyGlassAndBackground(frameOpacity < 0.999, frameOpacity, pal.Bg); }
+            if (frameOpacity >= 0.999) RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
+        }
     }
 
     private void OnSettings(object sender, RoutedEventArgs e)
     {
+        string before = JsonSerializer.Serialize(_s);
         var win = new SettingsWindow(this) { Owner = this };
         win.ShowDialog();
-        ApplyTheme();
-        foreach (Window w in Application.Current.Windows)
-            if (w is MainWindow mw) mw.ApplyLanguage();
+        if (JsonSerializer.Serialize(_s) == before) return; // 没改任何设置：不重刷主题/语言、不动视频
+        // 设置里都是即时生效的；关闭时只补没即时应用的，绝不全量重刷、
+        // 绝不 FitWindowToVideo（其他操作不得牵动视频小窗位置大小）
+        if (_appliedThemeSig != ThemeSignature()) ApplyTheme();
+        if (_appliedLanguage != _s.Language)
+            foreach (Window w in Application.Current.Windows)
+                if (w is MainWindow mw) mw.ApplyLanguage();
         UpdatePlayModeIcon();
         UpdateTooltips();
-        ApplyLanguage();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
         if (_mpvReady)
         {
@@ -1329,12 +1387,10 @@ public partial class MainWindow : Window
             _mpv.SetString("sub-auto", _s.SameNameSubtitle ? "exact" : "no");
             _mpv.SetString("audio-device", _s.AudioDevice);
         }
-        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight; // 横竖屏统一最小尺寸一套逻辑
-        FitWindowToVideo();
     }
 
-    // 钉住视频容器尺寸：只动边框（顶栏白条/右边框/播放列表）时，
-    // 视频画面不动、不刷新、不改比例，如最小化再点出画面无变化。
+    // 视频小窗锁定：未全屏/未拖动/未缩放时，其他边框按钮操作只动边框，
+    // 视频小窗位置大小写死不动；全屏/用户拖动缩放/最大化/新视频/旋转才解锁跟随。
     private void PinVideoSize(double w, double h, HorizontalAlignment align = HorizontalAlignment.Left,
         VerticalAlignment valign = VerticalAlignment.Top)
     {
@@ -1342,9 +1398,14 @@ public partial class MainWindow : Window
         VideoContainer.Width = w; VideoContainer.Height = h;
         VideoContainer.HorizontalAlignment = align;
         VideoContainer.VerticalAlignment = valign;
+        _videoPinned = true;
     }
+    private void LockVideoRect() =>
+        PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
     private void UnpinVideoSize()
     {
+        if (!_videoPinned) return;
+        _videoPinned = false;
         VideoContainer.Width = double.NaN; VideoContainer.Height = double.NaN;
         VideoContainer.HorizontalAlignment = HorizontalAlignment.Stretch;
         VideoContainer.VerticalAlignment = VerticalAlignment.Stretch;
@@ -1353,68 +1414,72 @@ public partial class MainWindow : Window
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
         if (_fullscreen || _borderless) return;
-        // 点太快/太多根治：连点只翻转目标状态，不叠加执行；当前一帧
-        // 呈现完（Render 优先级）才处理下一个目标，画面不闪空白透明。
         _playlistDesired = !_playlistDesired;
-        if (_playlistBusy) return;
-        _playlistBusy = true;
-        PumpPlaylistToggle();
-    }
-    private void PumpPlaylistToggle()
-    {
-        if (_playlistVisible == _playlistDesired) { _playlistBusy = false; return; }
-        TogglePlaylistOnce(_playlistDesired);
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, PumpPlaylistToggle);
+        TogglePlaylistOnce(_playlistDesired); // 立马执行，不排队、不冻结、不等帧
     }
     private void TogglePlaylistOnce(bool show)
     {
-        // 只动上面白条和右边框：右边播放列表整体隐藏/恢复、文件信息立马
-        // 隐藏、白条等比例缩小到该有位置、前3图标向右对齐贴住4按钮。视频画面
-        // 钉住原尺寸原位置，不动、不刷新、不改比例、不重算黑边。
+        if (_playlistVisible == show) return;
+        // 流畅根治（旧做法卡顿/图标错位/视频被牵动三合一根源）：
+        // 旧顺序先改窗口宽、后收播放列表列，中间布局把视频列挤窄 231，
+        // 原生子窗被迫缩放一次再弹回；又 FreezeRedraw(WM_SETREDRAW)+
+        // FlushRender(DwmFlush) 堵 UI 线程，解冻后 WPF 最终帧没呈现，
+        // 右上角图标停在旧位置，点别处才刷新到正确位置。
+        // 新做法同帧原子：隐藏先收列再收窗宽，显示先放窗宽再放列，
+        // 全部在一次布局前完成，只呈现最终一帧；不冻结、不 DwmFlush、
+        // 不强制 UpdateLayout。视频列最终宽度与切换前分毫不差，视频
+        // 小窗再钉住原尺寸原位置，边框怎么动它都不动。
         _suppressFitUntil = DateTime.MaxValue; // 不许比例适配插手改视频
-        PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
-        FreezeRedraw(true);
-        if (!show && WindowState == WindowState.Maximized)
+        LockVideoRect();
+        _chromeToggle = true;
+        try
         {
-            // 最大化也只收右边框：退出最大化收窄列表那一份，视频原样
-            _playlistWasMaximized = true;
-            double w = ActualWidth, h = ActualHeight, l = Left, tp = Top;
-            WindowState = WindowState.Normal;
-            Left = l; Top = tp; Height = SafeSize(h, MinWindowHeight);
-            Width = SafeSize(w - 231, MinWindowWidth);
-        }
-        else if (show && _playlistWasMaximized)
-        {
-            _playlistWasMaximized = false;
-            _playlistVisible = show;
-            ApplyPlaylistVisibility();
-            WindowState = WindowState.Maximized;
-            UpdateLayout(); UnpinVideoSize(); FlushRender(); // 最终帧合成完才解冻，不闪空白透明
-            FreezeRedraw(false);
-            return;
-        }
-        else if (WindowState == WindowState.Normal)
-        {
-            if (!show)
+            const double listW = 231; // 播放列表 230 + 分割线 1
+            if (!show && WindowState == WindowState.Maximized)
             {
-                _playlistWidthBeforeHide = SafeSize(Width, MinWindowWidth);
-                double videoW = VideoColumn.ActualWidth > 0 ? VideoColumn.ActualWidth : Width - 231;
-                MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
-                Width = SafeSize(videoW, MinWindowWidth);
+                _playlistWasMaximized = true;
+                double w = ActualWidth, h = ActualHeight, l = Left, tp = Top;
+                _playlistVisible = false;
+                ApplyPlaylistVisibility(); // 先收右边框
+                WindowState = WindowState.Normal;
+                Left = l; Top = tp;
+                Width = SafeSize(w - listW, MinWindowWidth);
+                Height = SafeSize(h, MinWindowHeight);
             }
-            else
+            else if (show && _playlistWasMaximized)
             {
-                double target = double.IsNaN(_playlistWidthBeforeHide)
-                    ? Width + 231 : _playlistWidthBeforeHide;
-                _playlistWidthBeforeHide = double.NaN;
-                MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
-                Width = SafeSize(target, MinWindowWidth);
+                _playlistWasMaximized = false;
+                _playlistVisible = true;
+                ApplyPlaylistVisibility();
+                WindowState = WindowState.Maximized; // 视频列回到最大化时原宽
+            }
+            else if (WindowState == WindowState.Normal)
+            {
+                if (!show)
+                {
+                    _playlistWidthBeforeHide = ActualWidth;
+                    _playlistVisible = false;
+                    ApplyPlaylistVisibility(); // 先收列：视频列不被挤窄
+                    Width = SafeSize(ActualWidth - listW, MinWindowWidth);
+                }
+                else
+                {
+                    double target = double.IsNaN(_playlistWidthBeforeHide)
+                        ? ActualWidth + listW : _playlistWidthBeforeHide;
+                    _playlistWidthBeforeHide = double.NaN;
+                    Width = SafeSize(target, MinWindowWidth); // 先放宽
+                    _playlistVisible = true;
+                    ApplyPlaylistVisibility(); // 再放列：视频列不被撑宽
+                }
+            }
+            else // 最大化时显示（非列表隐藏导致）：只放列，窗口不动
+            {
+                _playlistVisible = show;
+                ApplyPlaylistVisibility();
             }
         }
-        _playlistVisible = show;
-        ApplyPlaylistVisibility();
-        UpdateLayout(); UnpinVideoSize(); FlushRender(); // 最终帧合成完才解冻：连点也不闪空白透明
-        FreezeRedraw(false);
+        finally { _chromeToggle = false; }
+        // 不 Unpin：视频小窗继续锁死，直到用户拖动/缩放/全屏/新视频
     }
     private void ApplyPlaylistVisibility()
     {
@@ -1422,33 +1487,12 @@ public partial class MainWindow : Window
         PlaylistColumn.Width = _playlistVisible ? new GridLength(230) : new GridLength(0);
         PlaylistDivider.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
-        ApplyTopBarPlaylistLayout();
-    }
-    // 顶栏白条随播放列表显隐：隐藏只去掉文件信息文字，白条随窗口收窄；
-    // 前3图标始终向右对齐贴住最右4按钮，不分两行、白条高度恒定
-    private void ApplyTopBarPlaylistLayout()
-    {
-        // 前3个图标与最右4个固定按钮同一套控制：永远在顶栏右块向右对齐、
-        // 贴住4按钮（同为 28x32、间距1、VerticalAlignment Center），
-        // 播放列表显隐只隐藏/恢复文件信息文字，图标不搬家、不左移。
+        // 顶栏只隐藏/恢复文件信息文字；前3图标与最右4按钮本来就在顶栏
+        // 右侧固定列向右对齐，永不搬家、不重排（搬家重排=图标错位+卡顿）
         TxtTitle.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         TxtResolution.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
-        if (TopRightPanel.Parent != TopBar)
-        {
-            ((Panel)TopRightPanel.Parent).Children.Remove(TopRightPanel);
-            TopBar.Children.Add(TopRightPanel);
-        }
-        Grid.SetColumn(TopRightPanel, 2); Grid.SetRow(TopRightPanel, 0);
-        Grid.SetRowSpan(TopRightPanel, 1);
-        TopRightPanel.HorizontalAlignment = HorizontalAlignment.Right;
-        TopRightPanel.VerticalAlignment = VerticalAlignment.Center;
-        TopRightPanel.Margin = new Thickness(0);
-        TopRightColumn.Width = new GridLength(90);
-        WindowButtonsPanel.HorizontalAlignment = HorizontalAlignment.Right;
-        WindowButtonsPanel.VerticalAlignment = VerticalAlignment.Center;
-        TopRow1.Height = new GridLength(32); // 始终单行 32 高，不分两行
-        if (_playlistVisible) UpdateTopBarLayout();
     }
+
     // 底栏：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
     // 窄时全部按钮按顺序流式排布，第一排放满再放第二排，不留空缺、对齐整齐
     private List<UIElement>? _toolbarRightItems;
@@ -1505,8 +1549,9 @@ public partial class MainWindow : Window
     // 布局可能分两步完成，再在 Render 优先级补一次同步，杜绝黑条/重复画面残留。
     private void ScheduleRedraw(bool seek = true)
     {
-        // 只同步一次：子窗尺寸没变 SyncAndRedraw 本身不重画，重复同步只会刷新视频
-        if (WindowState != WindowState.Minimized) _host.SyncAndRedraw();
+        // 视频小窗已锁定时边框切换不扫子窗、不碰视频（流畅第一）；
+        // 用户拖动/全屏/最大化已解锁，才同步子窗尺寸跟随
+        if (WindowState != WindowState.Minimized && !_videoPinned) _host.SyncAndRedraw();
     }
 
     /// <summary>最小化还原强制出帧：失效重绘子窗，稍后再补一次（vo 表面重建有延迟）；
@@ -1657,14 +1702,20 @@ public partial class MainWindow : Window
         if (msg == 0x0231) // WM_ENTERSIZEMOVE：记下拖动前尺寸，缩小判断以此为准
         {
             _isSizing = true;
+            UnpinVideoSize(); // 用户拖动/缩放：视频正常跟随解锁
+            _suppressFitUntil = DateTime.MinValue;
             if (GetWindowRectMain(hwnd, out var cur)) { _sizingStart = cur; _hasSizingStart = true; }
             return IntPtr.Zero;
         }
         if (msg == 0x0232) // WM_EXITSIZEMOVE：松手后只做一次只缩不涨的残差修正（工具栏换行等）
         {
-            _isSizing = false; _hasSizingStart = false;
-            _suppressFitUntil = DateTime.MinValue; // 用户手动拖动后恢复比例适配
-            _playlistWidthBeforeHide = double.NaN;
+            _isSizing = false;
+            bool sizeChanged = _hasSizingStart && GetWindowRectMain(hwnd, out var nowRect) &&
+                (nowRect.Right - nowRect.Left != _sizingStart.Right - _sizingStart.Left ||
+                 nowRect.Bottom - nowRect.Top != _sizingStart.Bottom - _sizingStart.Top);
+            _hasSizingStart = false;
+            if (sizeChanged) { _playlistWidthBeforeHide = double.NaN; _playlistWasMaximized = false; }
+            else LockVideoRect(); // 只是拖动窗口位置：尺寸没变，重新锁死
             Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo(anchorTopLeft: true));
             return IntPtr.Zero;
         }
@@ -1844,7 +1895,7 @@ public partial class MainWindow : Window
         PlaylistDivider.Visibility = visible && _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         PlaylistColumn.Width = visible && _playlistVisible ? new GridLength(230) : new GridLength(0);
         DividerColumn.Width = visible && _playlistVisible ? new GridLength(1) : new GridLength(0);
-        if (visible) ApplyTopBarPlaylistLayout(); // 退出全屏/无边框顶栏按列表状态原样恢复
+        if (visible) ApplyPlaylistVisibility(); // 退出全屏/无边框顶栏/列表按原状态恢复，图标不搬家
     }
 
     private void SetFullscreenOverlays(bool on)
@@ -1894,6 +1945,7 @@ public partial class MainWindow : Window
             _prevTopmost = Topmost;
             _hasPrevBounds = true;
         }
+        if (_fullscreen) UnpinVideoSize(); // 全屏视频正常跟随铺满；无边框保持锁定原尺寸
         FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
         SetChromeContainersVisible(false); // 各容器立马消失，只剩视频容器画面
         if (overlays) SetFullscreenOverlays(true);
@@ -1953,7 +2005,7 @@ public partial class MainWindow : Window
         WindowState = _prevState;
         EnsureTaskbarPresence();
         UpdateLayout(); // 冻结期间完成最终布局（含顶栏/底栏恢复），解冻不留透明条
-        if (pinVideo) UnpinVideoSize();
+        if (!pinVideo) LockVideoRect(); // 全屏退出后视频小窗重新锁死；无边框全程锁定不放
         _hasPrevBounds = false;
         UpdateLayout(); FlushRender();
         FreezeRedraw(false);
@@ -2113,20 +2165,22 @@ public partial class MainWindow : Window
     /// 按视频显示宽高比调整窗口尺寸（播放列表/顶栏/底栏占位不变），
     /// 不超出工作区。全屏/无边框/最大化时不调整（屏幕/画面矩形已定）。
     /// </summary>
-    internal void FitWindowToVideo(bool anchorTopLeft = false)
+    // 只在新视频/旋转/用户拖动松手调用；适配完立即锁死视频小窗，
+    // 其他边框按钮操作再也不能牵动它。返回 false 仅表示宽高比还没就绪可重试。
+    internal bool FitWindowToVideo(bool anchorTopLeft = false)
     {
         if (!_s.FitWindowToVideo || _fullscreen || _borderless || _isSizing ||
-            WindowState != WindowState.Normal || _currentIndex < 0) return;
-        if (DateTime.Now < _suppressFitUntil) return; // 播放列表刚切换，布局未稳不适配
-        double aspect = VideoAspect(); // 实际宽高比通用计算，不写死任何比例，切换/旋转后都通用
-        if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return;
-        double chromeW = Math.Max(0, Width - _host.ActualWidth);
-        double chromeH = Math.Max(0, Height - _host.ActualHeight);
+            WindowState != WindowState.Normal || _currentIndex < 0)
+        { if (!_fullscreen && !_borderless) LockVideoRect(); return true; }
+        if (DateTime.Now < _suppressFitUntil) return true; // 已切换边框：锁死，不再适配牵动视频
+        double aspect = VideoAspect(); // 实际宽高比通用计算，不写死任何比例
+        if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return false;
+        double chromeW = Math.Max(0, ActualWidth - _host.ActualWidth);
+        double chromeH = Math.Max(0, ActualHeight - _host.ActualHeight);
         var work = SystemParameters.WorkArea;
         double maxVideoW = Math.Max(200, work.Width - chromeW);
         double maxVideoH = Math.Max(150, work.Height - chromeH);
-        // 装进当前画面框内等比例：只缩不涨。用户刚把窗口缩小，
-        // 绝不为消黑边再把某一边放大回去（以用户拖动为主）
+        // 装进当前画面框内等比例：只缩不涨，用户缩小绝不反放大
         double videoW = Math.Min(Math.Min(_host.ActualWidth, maxVideoW),
                                  Math.Min(_host.ActualHeight, maxVideoH) * aspect);
         double videoH = videoW / aspect;
@@ -2134,15 +2188,17 @@ public partial class MainWindow : Window
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = SafeSize(videoW + chromeW, MinWindowWidth);
         double newH = SafeSize(videoH + chromeH, MinWindowHeight);
-        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight; // 统一最小，绝不负宽/极窄
-        if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return;
-        double cx = Left + Width / 2, cy = Top + Height / 2;
+        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
+        if (Math.Abs(newW - ActualWidth) < 1 && Math.Abs(newH - ActualHeight) < 1)
+        { LockVideoRect(); return true; }
+        double cx = Left + ActualWidth / 2, cy = Top + ActualHeight / 2;
         double oldLeft = Left, oldTop = Top;
+        UnpinVideoSize(); // 明确适配时机才解锁
         Width = newW; Height = newH;
-        // 拖动松手/布局残差修正锚定左上角不跳位；切换视频/旋转保持中心
         Left = Math.Clamp(anchorTopLeft ? oldLeft : cx - newW / 2, work.Left, Math.Max(work.Left, work.Right - newW));
         Top = Math.Clamp(anchorTopLeft ? oldTop : cy - newH / 2, work.Top, Math.Max(work.Top, work.Bottom - newH));
-        ScheduleRedraw();
+        PinVideoSize(videoW, videoH); // 适配完按算好的尺寸锁死，不等布局回读
+        return true;
     }
 
     // ---------- 视频区鼠标 ----------
