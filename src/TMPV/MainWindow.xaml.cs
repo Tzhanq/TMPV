@@ -33,6 +33,12 @@ public sealed class MpvHost : HwndHost
         int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateSolidBrush(int color);
+    [DllImport("user32.dll")]
+    private static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
 
     public event Action<int, IntPtr, IntPtr>? MouseMessage;
     private IntPtr _hwnd;
@@ -42,6 +48,9 @@ public sealed class MpvHost : HwndHost
         const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPSIBLINGS = 0x04000000;
         _hwnd = CreateWindowEx(0, "STATIC", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
             0, 0, 100, 100, hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        // STATIC 默认白底：无画面/黑边处会白屏，必须改成纯黑底
+        SetClassLongPtr(_hwnd, -10, CreateSolidBrush(0x000000)); // GCLP_HBRBACKGROUND
+        InvalidateRect(_hwnd, IntPtr.Zero, true);
         return new HandleRef(this, _hwnd);
     }
 
@@ -49,6 +58,7 @@ public sealed class MpvHost : HwndHost
 
     protected override IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x0014) { handled = true; return new IntPtr(1); } // WM_ERASEBKGND：不擦成白色
         // WM_LBUTTONDOWN/UP/DBLCLK, WM_RBUTTONDOWN/UP, WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_MOUSEMOVE
         if (msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020A or 0x020B or 0x0200)
             MouseMessage?.Invoke(msg, wParam, lParam);
@@ -73,9 +83,12 @@ public partial class MainWindow : Window
     private bool _fullscreen;
     private bool _borderless;
     private WindowState _prevState;
+    private Rect _prevBounds;
+    private bool _prevTopmost;
+    private DispatcherTimer? _loadTimer;
+    private string? _loadingPath;
     private double? _abA, _abB;
     private int _rotate;
-    private readonly Random _random = new();
     private bool _mpvReady;
     private int _pendingIndex = -1;
     private bool _suppressNextClickUp;
@@ -105,6 +118,24 @@ public partial class MainWindow : Window
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
 
+    private static readonly string[] PlayModes = { "顺序播放", "列表循环", "单曲循环", "播完暂停" };
+    private static string PlayModeGeometry(string mode) => mode switch
+    {
+        "顺序播放" => "M4,6 L14,6 M11,3 L14,6 L11,9 M4,12 L14,12 M11,9 L14,12 L11,15 M4,18 L14,18 M11,15 L14,18 L11,21",
+        "单曲循环" => "M20,12 A8,8 0 1 1 18,6 M18,2 L18,7 L13,7 M10,9 L12,8 L12,16",
+        "播完暂停" => "M5,5 L13,12 L5,19 Z M16,5 L16,19 M20,5 L20,19",
+        _ => "M20,12 A8,8 0 1 1 18,6 M18,2 L18,7 L13,7", // 列表循环
+    };
+    private void UpdatePlayModeIcon()
+    {
+        PlayModeIcon.Data = Geometry.Parse(PlayModeGeometry(_s.PlayMode));
+        BtnPlayMode.ToolTip = $"播放模式：{_s.PlayMode} R";
+    }
+    private void SetPlayMode(string mode)
+    {
+        _s.PlayMode = mode; _s.Save(); UpdatePlayModeIcon(); Prompt(mode);
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -133,9 +164,10 @@ public partial class MainWindow : Window
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         _timer.Tick += (_, _) => RefreshUi();
         _mpv.FileLoaded += _ => Dispatcher.Invoke(OnFileLoaded);
-        _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { VideoHostSlot.Visibility = Visibility.Collapsed; ShowState("无法播放此文件", msg); });
+        _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { _loadingPath = null; _loadTimer?.Stop(); VideoHostSlot.Visibility = Visibility.Collapsed; ShowState("无法播放此文件", msg); });
         _mpv.EndOfFile += () => Dispatcher.Invoke(OnEndOfFile);
         ApplyTheme();
+        UpdatePlayModeIcon();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
         TxtVolume.Text = ((int)_s.Volume).ToString();
         if (_s.WindowPosition == "恢复上次位置" &&
@@ -248,8 +280,23 @@ public partial class MainWindow : Window
         _mpv.SetString("video-rotate", "0");
         _mpv.SetDouble("speed", _s.RegularSpeed);
         _mpv.SetBool("pause", false); // 上一首暂停/逐帧后新文件必须能直接播
+        _loadingPath = item.Path;
+        _loadTimer?.Stop();
+        _loadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
+        _loadTimer.Tick += (_, _) =>
+        {
+            _loadTimer?.Stop();
+            if (_loadingPath == null) return;
+            _loadingPath = null;
+            VideoHostSlot.Visibility = Visibility.Collapsed;
+            ShowState("加载超时，无法播放此文件", item.Name + "（文件可能损坏或编码不受支持）");
+        };
+        _loadTimer.Start();
         if (!_mpv.LoadFile(item.Path))
+        {
+            _loadingPath = null; _loadTimer.Stop();
             ShowState("无法播放此文件", "MPV 拒绝加载：" + item.Path);
+        }
         if (_s.RecentEnabled)
         {
             _s.RecentFiles.Remove(item.Path);
@@ -260,6 +307,7 @@ public partial class MainWindow : Window
 
     private void OnFileLoaded()
     {
+        _loadingPath = null; _loadTimer?.Stop();
         EmptyPanel.Visibility = Visibility.Collapsed;
         VideoHostSlot.Visibility = Visibility.Visible;
         double dur = _mpv.GetDouble("duration");
@@ -281,8 +329,9 @@ public partial class MainWindow : Window
         {
             case "单曲循环": PlayIndex(_currentIndex); break;
             case "列表循环": PlayIndex((_currentIndex + 1) % Math.Max(1, _playlist.Count)); break;
-            case "随机播放":
-                if (_playlist.Count > 0) PlayIndex(_random.Next(_playlist.Count));
+            case "播完暂停":
+                _mpv.SetBool("pause", true); // 这个视频播完就暂停，不跳下一首
+                Prompt("播完暂停");
                 break;
             default: // 顺序播放
                 if (_currentIndex + 1 < _playlist.Count) PlayIndex(_currentIndex + 1);
@@ -402,9 +451,21 @@ public partial class MainWindow : Window
         foreach (var i in items) menu.Items.Add(i);
         return menu;
     }
-    private static MenuItem Item(string header, Action action, bool isChecked = false, string? gesture = null)
+    private static MenuItem Item(string header, Action action, bool isChecked = false, string? gesture = null,
+        string? iconGeometry = null)
     {
         var item = new MenuItem { Header = header, IsChecked = isChecked, InputGestureText = gesture ?? "" };
+        if (iconGeometry != null)
+        {
+            var icon = new System.Windows.Shapes.Path
+            {
+                Width = 16, Height = 16, Stretch = Stretch.Uniform, StrokeThickness = 1.8,
+                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round, Data = Geometry.Parse(iconGeometry),
+            };
+            icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextBrush");
+            item.Icon = icon;
+        }
         item.Click += (_, _) => action();
         return item;
     }
@@ -417,8 +478,9 @@ public partial class MainWindow : Window
 
     private void OnPlayMode(object sender, RoutedEventArgs e)
     {
-        var items = new[] { "顺序播放", "列表循环", "单曲循环", "随机播放" }
-            .Select(m => Item(m, () => { _s.PlayMode = m; _s.Save(); Prompt(m); }, _s.PlayMode == m))
+        var items = PlayModes
+            .Select(m => Item(m, () => SetPlayMode(m), _s.PlayMode == m,
+                iconGeometry: PlayModeGeometry(m)))
             .ToArray();
         ShowMenu(Menu(items), BtnPlayMode);
     }
@@ -452,7 +514,7 @@ public partial class MainWindow : Window
         {
             var dlg = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*" };
             if (dlg.ShowDialog() == true)
-                _mpv.Command($"sub-add {MpvPlayer.Quote(dlg.FileName)} select");
+                _mpv.Command("sub-add", dlg.FileName, "select");
         }));
         ShowMenu(Menu(items.ToArray()), (UIElement)sender);
     }
@@ -466,17 +528,26 @@ public partial class MainWindow : Window
         ShowMenu(Menu(items), (UIElement)sender);
     }
 
+    private static Border ThemedPopupBorder(UIElement child)
+    {
+        var border = new Border { Child = child, BorderThickness = new Thickness(1) };
+        border.SetResourceReference(Border.BackgroundProperty, "PanelBrush2");
+        border.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        border.SetResourceReference(Border.CornerRadiusProperty, "CornerRadius");
+        return border;
+    }
+
     private void OnSpeedPanel(object sender, RoutedEventArgs e)
     {
-        var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false };
-        var grid = new Grid { Background = (Brush)Application.Current.Resources["PanelBrush2"] };
+        var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
+        var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.Children.Add(SpeedColumn("常规倍速", new[] { 0.5, 1.0, 1.25, 1.5, 2.0 }, _s.RegularSpeed,
             v => { _s.RegularSpeed = v; _mpv.SetDouble("speed", v); BtnSpeed.Content = $"{v:0.00}×"; _s.Save(); popup.IsOpen = false; }, 0));
         grid.Children.Add(SpeedColumn("长按倍速", new[] { 1.5, 2.0, 2.5, 3.0, 4.0 }, _s.LongPressSpeed,
             v => { _s.LongPressSpeed = v; _s.Save(); popup.IsOpen = false; }, 1));
-        popup.Child = new Border { Child = grid, Background = (Brush)Application.Current.Resources["PanelBrush2"], BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+        popup.Child = ThemedPopupBorder(grid);
         popup.IsOpen = true;
     }
 
@@ -505,7 +576,7 @@ public partial class MainWindow : Window
 
     private void OnVolumePanel(object sender, RoutedEventArgs e)
     {
-        var popup = new Popup { PlacementTarget = BtnVolume, Placement = PlacementMode.Top, StaysOpen = false };
+        var popup = new Popup { PlacementTarget = BtnVolume, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
         var number = new TextBlock { Text = ((int)_mpv.GetDouble("volume")).ToString(),
             FontSize = 15, FontWeight = FontWeights.Bold,
             Foreground = (Brush)Application.Current.Resources["TextBrush"],
@@ -527,8 +598,7 @@ public partial class MainWindow : Window
             Stroke = (Brush)Application.Current.Resources["TextBrush"], StrokeThickness = 1.7,
             Data = Geometry.Parse("M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"),
         });
-        popup.Child = new Border { Child = panel, Background = (Brush)Application.Current.Resources["PanelBrush2"],
-            BorderBrush = (Brush)Application.Current.Resources["BorderBrush"], BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
+        popup.Child = ThemedPopupBorder(panel);
         popup.IsOpen = true;
     }
 
@@ -635,7 +705,7 @@ public partial class MainWindow : Window
             for (int i = 0; i < 50 && _thumbMpv.GetDouble("duration") <= 0; i++) Thread.Sleep(100);
             if (_thumbMpv.GetDouble("duration") <= 0) return null;
         }
-        _thumbMpv.Command($"seek {time.ToString(System.Globalization.CultureInfo.InvariantCulture)} absolute+keyframes");
+        _thumbMpv.Command("seek", time.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
         for (int i = 0; i < 30 && _thumbMpv.GetBool("seeking"); i++) Thread.Sleep(50);
         Thread.Sleep(80); // 等帧就绪
         string dir = Path.Combine(Path.GetTempPath(), "TMPV-thumbs");
@@ -711,7 +781,13 @@ public partial class MainWindow : Window
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
         try { res["AccentBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
         catch { /* 颜色无效时保留默认蓝 */ }
-        res["CornerRadius"] = new CornerRadius(_s.UiStyle == "Win10方角" ? 0 : 7);
+        bool rounded = _s.UiStyle != "Win10方角";
+        res["CornerRadius"] = new CornerRadius(rounded ? 7 : 0);
+        res["TrackRadius"] = new CornerRadius(rounded ? 2 : 0);
+        res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (chrome != null) chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
+        ThemeHelper.ApplyToAllWindows(); // 所有窗口标题栏/边框/圆角跟主题
         if (!string.IsNullOrEmpty(_s.BackgroundImage) && File.Exists(_s.BackgroundImage))
         {
             try
@@ -731,6 +807,7 @@ public partial class MainWindow : Window
         var win = new SettingsWindow(this) { Owner = this };
         win.ShowDialog();
         ApplyTheme();
+        UpdatePlayModeIcon();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
     }
 
@@ -758,10 +835,9 @@ public partial class MainWindow : Window
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnClose(object sender, RoutedEventArgs e) => Close();
 
-    private void ShowAbout() => MessageBox.Show(
+    private void ShowAbout() => Dialogs.Show(this, "关于 TMPV",
         "TMPV · 版本 1.0 · 基于 MPV 的定制播放器\n" +
-        "实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500",
-        "关于 TMPV");
+        "实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
 
     // ---------- 播放列表 ----------
     private void OnAddFiles(object sender, RoutedEventArgs e)
@@ -779,8 +855,8 @@ public partial class MainWindow : Window
 
     private void OnClearPlaylist(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show("清空播放列表？列表中的视频将被移除，文件本身不会被删除。",
-                "清空播放列表", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        if (!Dialogs.Confirm(this, "清空播放列表",
+                "清空播放列表？列表中的视频将被移除，文件本身不会被删除。")) return;
         _playlist.Clear();
         _currentIndex = -1;
         _mpv.Command("stop");
@@ -825,45 +901,96 @@ public partial class MainWindow : Window
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
 
     // ---------- 全屏 / 无边框 ----------
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public RectNative Monitor;
+        public RectNative Work;
+        public uint Flags;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectNative { public int Left, Top, Right, Bottom; }
+
+    private Rect CurrentMonitorBounds()
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            IntPtr monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                return new Rect(info.Monitor.Left / dpi.DpiScaleX, info.Monitor.Top / dpi.DpiScaleY,
+                    (info.Monitor.Right - info.Monitor.Left) / dpi.DpiScaleX,
+                    (info.Monitor.Bottom - info.Monitor.Top) / dpi.DpiScaleY);
+            }
+        }
+        catch { /* 取不到显示器时用虚拟屏 */ }
+        return new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+    }
+
+    // 全屏/无边框共用：铺满整个显示器（含任务栏区域）并置于所有窗口最上层
+    private void EnterFullScreenCore(bool borderless)
+    {
+        _prevState = WindowState;
+        _prevBounds = new Rect(Left, Top, Width, Height);
+        _prevTopmost = Topmost;
+        TopBar.Visibility = Visibility.Collapsed;
+        PlaylistPanel.Visibility = Visibility.Collapsed;
+        PlaylistColumn.Width = new GridLength(0);
+        if (borderless) BottomBar.Visibility = Visibility.Collapsed;
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
+        ResizeMode = ResizeMode.NoResize;
+        WindowState = WindowState.Normal; // 先退出最大化，才能铺满含任务栏的整屏
+        Rect bounds = CurrentMonitorBounds();
+        Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
+        Topmost = true;
+        Activate();
+    }
+
+    private void ExitFullScreenCore()
+    {
+        TopBar.Visibility = Visibility.Visible;
+        BottomBar.Visibility = Visibility.Visible;
+        ApplyPlaylistVisibility();
+        Topmost = _prevTopmost;
+        ResizeMode = ResizeMode.CanResize;
+        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(6);
+        Left = _prevBounds.Left; Top = _prevBounds.Top;
+        Width = _prevBounds.Width; Height = _prevBounds.Height;
+        WindowState = _prevState;
+    }
+
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
     private void ToggleFullscreen()
     {
         if (_borderless) { ExitBorderless(); return; }
         _fullscreen = !_fullscreen;
-        if (_fullscreen)
-        {
-            _prevState = WindowState;
-            TopBar.Visibility = Visibility.Collapsed;
-            PlaylistPanel.Visibility = Visibility.Collapsed;
-            PlaylistColumn.Width = new GridLength(0);
-            WindowState = WindowState.Maximized;
-        }
-        else
-        {
-            TopBar.Visibility = Visibility.Visible;
-            ApplyPlaylistVisibility();
-            WindowState = _prevState;
-        }
+        if (_fullscreen) EnterFullScreenCore(borderless: false); // 只剩视频+底部播放栏
+        else ExitFullScreenCore();
     }
 
     private void EnterBorderless()
     {
+        if (_borderless) return;
+        if (_fullscreen) { _fullscreen = false; ExitFullScreenCore(); }
         _borderless = true;
-        _prevState = WindowState;
-        TopBar.Visibility = Visibility.Collapsed;
-        BottomBar.Visibility = Visibility.Collapsed;
-        PlaylistPanel.Visibility = Visibility.Collapsed;
-        PlaylistColumn.Width = new GridLength(0);
-        WindowState = WindowState.Maximized;
+        EnterFullScreenCore(borderless: true); // 整个屏幕只有视频
     }
     private void ExitBorderless()
     {
+        if (!_borderless) return;
         _borderless = false;
-        TopBar.Visibility = Visibility.Visible;
-        BottomBar.Visibility = Visibility.Visible;
-        PlaylistPanel.Visibility = Visibility.Visible;
-        PlaylistColumn.Width = new GridLength(230);
-        WindowState = _prevState;
+        ExitFullScreenCore();
     }
 
     // ---------- 截图 / 导出 ----------
@@ -1030,6 +1157,7 @@ public partial class MainWindow : Window
             row++;
         }
         win.Content = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        ThemeHelper.ApplyToWindow(win);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
         timer.Tick += (_, _) =>
         {
@@ -1050,7 +1178,7 @@ public partial class MainWindow : Window
         subtitle.Items.Add(Item("加载外挂字幕…", () =>
         {
             var dlg = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*" };
-            if (dlg.ShowDialog() == true) _mpv.Command($"sub-add {MpvPlayer.Quote(dlg.FileName)} select");
+            if (dlg.ShowDialog() == true) _mpv.Command("sub-add", dlg.FileName, "select");
         }));
 
         var audio = new MenuItem { Header = "音轨" };
@@ -1070,10 +1198,11 @@ public partial class MainWindow : Window
         }
 
         var mode = new MenuItem { Header = "播放模式" };
-        foreach (string m in new[] { "顺序播放", "列表循环", "单曲循环", "随机播放" })
+        foreach (string m in PlayModes)
         {
             string captured = m;
-            mode.Items.Add(Item(m, () => { _s.PlayMode = captured; _s.Save(); }, _s.PlayMode == m));
+            mode.Items.Add(Item(m, () => SetPlayMode(captured), _s.PlayMode == m,
+                iconGeometry: PlayModeGeometry(m)));
         }
 
         var chapters = new MenuItem { Header = "章节" };
