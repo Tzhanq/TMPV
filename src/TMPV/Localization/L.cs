@@ -204,6 +204,8 @@ internal static class L
         ["键盘行为提示"] = "Keyboard Action Prompts",
         ["画面比例跟随视频"] = "Fit Window to Video Aspect",
         ["最小化遮挡画面"] = "Cover Video After Minimize",
+        ["画面已隐藏"] = "Video Hidden",
+        ["最小化遮挡已开启。按空格或点击播放，即可正常显示画面。"] = "Cover after minimize is on. Press Space or click play to show the video.",
         ["注：最小化遮挡画面开启时，最小化再打开先显示主题色遮挡画面，点播放恢复视频；关闭时直接显示视频。"] = "Note: With Cover Video After Minimize on, restoring from minimize shows a theme-color cover first; press play to show the video. Off shows the video directly.",
         ["GitHub 仓库"] = "GitHub Repository",
         ["边框透明度"] = "Frame Opacity",
