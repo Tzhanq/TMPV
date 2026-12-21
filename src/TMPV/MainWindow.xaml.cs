@@ -477,9 +477,41 @@ public partial class MainWindow : Window
     }
 
     // ---------- UI 刷新（4Hz，不拖慢播放） ----------
+    // 倍速/音量三处同步：以 mpv 实际值为准，工具栏、面板勾选/图标、实际播放实时一致
+    private void SyncSpeedVolumeUi()
+    {
+        if (!_mpv.IsAvailable) return;
+        double speed = _mpv.GetDouble("speed");
+        if (speed > 0)
+        {
+            if (!_longSpeedActive && Math.Abs(speed - _s.RegularSpeed) > 0.001)
+                _s.RegularSpeed = speed; // 实际值回写，面板勾选与工具栏不再各说各话
+            BtnSpeed.Content = $"{speed:0.00}×";
+            foreach (var (value, btn, regular) in _speedPanelButtons)
+            {
+                double cur = regular ? _s.RegularSpeed : _s.LongPressSpeed;
+                btn.Content = $"{value:0.00}×" + (Math.Abs(value - cur) < 0.001 ? "  ✓" : "");
+            }
+        }
+        double volume = _mpv.GetDouble("volume");
+        TxtVolume.Text = ((int)volume).ToString();
+        PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(volume));
+        if (_volumePopup?.IsOpen == true)
+        {
+            if (_volumeNumber != null) _volumeNumber.Text = ((int)volume).ToString();
+            if (_volumeSpeakerPath != null)
+                _volumeSpeakerPath.Data = FrozenGeometry(VolumeIconData(volume));
+            if (_volumeSpeakerBtn != null)
+                _volumeSpeakerBtn.ToolTip = L.T(volume <= 0 ? "恢复音量" : "静音");
+            if (_volumeSlider != null && Math.Abs(_volumeSlider.Value - volume) > 0.5)
+                _volumeSlider.Value = volume;
+        }
+    }
+
     private void RefreshUi()
     {
         if (!_mpv.IsAvailable || _currentIndex < 0) return;
+        SyncSpeedVolumeUi();
         double pos = _mpv.GetDouble("time-pos");
         double dur = _mpv.GetDouble("duration");
         bool paused = _mpv.GetBool("pause");
@@ -710,6 +742,13 @@ public partial class MainWindow : Window
     }
 
     private Popup? _speedPopup;
+    private readonly List<(double Value, Button Btn, bool Regular)> _speedPanelButtons = new();
+    private System.Windows.Shapes.Path? _volumeSpeakerPath;
+    private TextBlock? _volumeNumber;
+    private Slider? _volumeSlider;
+    private Button? _volumeSpeakerBtn;
+    private int _wheelAccum;
+    private DateTime _lastWheelAt = DateTime.MinValue;
     private Popup? _volumePopup;
     private DateTime _speedPopupClosedAt = DateTime.MinValue;
     private DateTime _volumePopupClosedAt = DateTime.MinValue;
@@ -721,6 +760,7 @@ public partial class MainWindow : Window
         if (_speedPopup?.IsOpen == true) { _speedPopup.IsOpen = false; return; }
         if ((DateTime.Now - _speedPopupClosedAt).TotalMilliseconds < 250) return;
         var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
+        _speedPanelButtons.Clear();
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
@@ -747,6 +787,7 @@ public partial class MainWindow : Window
                 Style = (Style)Application.Current.FindResource("VisibleButton") };
             double captured = v;
             btn.Click += (_, _) => pick(captured);
+            _speedPanelButtons.Add((v, btn, col == 0));
             panel.Children.Add(btn);
         }
         // 自定义输入框与上面选项同宽居中对齐，数字在框内居中，两列一致
@@ -764,13 +805,33 @@ public partial class MainWindow : Window
         return panel;
     }
 
-    // 滚轮放在倍速图标上：按倍速框档位相邻增减（0.50/1.00/1.50/2.00/3.00），不从 1 一点点加
-    private void OnSpeedWheel(object sender, MouseWheelEventArgs e)
+    // 滚轮放在倍速/音量图标上：窗口级 Preview 拦截+按钮范围判定，
+    // 不靠按钮自身命中（透明底/内容区命中不稳=时灵时不灵）；每格一档实时显示
+    private void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        bool overSpeed = IsMouseOverControl(BtnSpeed, e);
+        bool overVolume = !overSpeed && IsMouseOverControl(BtnVolume, e);
+        if (!overSpeed && !overVolume) return;
         e.Handled = true;
+        _wheelAccum += e.Delta;
+        if (Math.Abs(_wheelAccum) < 60) return; // 高精度滚轮小步累积到一格
+        int delta = _wheelAccum; _wheelAccum = 0;
+        if ((DateTime.Now - _lastWheelAt).TotalMilliseconds < 60) return;
+        _lastWheelAt = DateTime.Now;
+        if (overSpeed) StepSpeed(delta);
+        else SetVolume(_mpv.GetDouble("volume") + (delta > 0 ? 5 : -5));
+    }
+    private bool IsMouseOverControl(FrameworkElement el, MouseWheelEventArgs e)
+    {
+        if (!el.IsVisible || el.ActualWidth <= 0) return false;
+        var p = e.GetPosition(el);
+        return p.X >= -4 && p.Y >= -4 && p.X <= el.ActualWidth + 4 && p.Y <= el.ActualHeight + 4;
+    }
+    private void StepSpeed(int delta)
+    {
         double[] steps = { 0.5, 1.0, 1.5, 2.0, 3.0 };
         double cur = _s.RegularSpeed;
-        double next = e.Delta > 0
+        double next = delta > 0
             ? steps.FirstOrDefault(v => v > cur + 0.001, steps[^1])
             : steps.LastOrDefault(v => v < cur - 0.001, steps[0]);
         if (Math.Abs(next - cur) < 0.001) return;
@@ -779,13 +840,6 @@ public partial class MainWindow : Window
         BtnSpeed.Content = $"{next:0.00}×";
         Prompt($"倍速 {next:0.00}×");
     }
-    // 滚轮放在音量图标上：每格增减 5
-    private void OnVolumeWheel(object sender, MouseWheelEventArgs e)
-    {
-        e.Handled = true;
-        SetVolume(_mpv.GetDouble("volume") + (e.Delta > 0 ? 5 : -5));
-    }
-
     private void OnVolumePanel(object sender, RoutedEventArgs e)
     {
         if (_volumePopup?.IsOpen == true) { _volumePopup.IsOpen = false; return; }
@@ -815,8 +869,9 @@ public partial class MainWindow : Window
         // 点喇叭直接静音（音量为 0），再点恢复静音前音量
         var speakerBtn = new Button
         {
-            Content = speaker, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(6, 4, 6, 4),
-            MinHeight = 24, HorizontalAlignment = HorizontalAlignment.Center,
+            Content = speaker, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(0),
+            Width = 36, Height = 28, MinWidth = 36, MinHeight = 28,
+            HorizontalAlignment = HorizontalAlignment.Center,
             ToolTip = L.T(_mpv.GetDouble("volume") <= 0 ? "恢复音量" : "静音"),
         };
         speakerBtn.Click += (_, _) =>
@@ -829,6 +884,8 @@ public partial class MainWindow : Window
             speakerBtn.ToolTip = L.T(v <= 0 ? "恢复音量" : "静音");
         };
         panel.Children.Add(speakerBtn);
+        _volumeSpeakerPath = speaker; _volumeNumber = number;
+        _volumeSlider = slider; _volumeSpeakerBtn = speakerBtn;
         popup.Child = ThemedPopupBorder(panel);
         popup.Closed += (_, _) => _volumePopupClosedAt = DateTime.Now;
         _volumePopup = popup;
