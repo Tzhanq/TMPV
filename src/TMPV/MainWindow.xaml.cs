@@ -52,6 +52,9 @@ public sealed class MpvHost : HwndHost
     [DllImport("gdi32.dll")] private static extern int SetBkMode(IntPtr hdc, int mode);
     [DllImport("user32.dll")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr newLong);
     [DllImport("user32.dll")] private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
+    [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
@@ -91,6 +94,23 @@ public sealed class MpvHost : HwndHost
     {
         _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
         if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
+    }
+
+    /// <summary>宿主与 mpv 子窗尺寸同步 + 全窗失效重绘：最小化还原/退出全屏后
+    /// 子窗尺寸若没跟上会出现白屏、小黑条或画面重复，必须强制对齐并重绘。</summary>
+    public void SyncAndRedraw()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        AttachToMpvChild();
+        if (GetClientRect(_hwnd, out var rc) && rc.Right > 0 && rc.Bottom > 0)
+            EnumChildWindows(_hwnd, (child, _) =>
+            {
+                MoveWindow(child, 0, 0, rc.Right, rc.Bottom, true);
+                InvalidateRect(child, IntPtr.Zero, false);
+                return true;
+            }, IntPtr.Zero);
+        InvalidateRect(_hwnd, IntPtr.Zero, false);
+        UpdateWindow(_hwnd);
     }
 
     public void RefreshEmpty()
@@ -159,6 +179,8 @@ public sealed class MpvHost : HwndHost
         const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPSIBLINGS = 0x04000000, SS_NOTIFY = 0x00000100;
         _hwnd = CreateWindowEx(0, "STATIC", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOTIFY,
             0, 0, 100, 100, hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        // STATIC 默认白底：最小化还原/重绘间隙会闪白屏，类背景改黑
+        SetClassLongPtr(_hwnd, -10, CreateSolidBrush(0x000000)); // GCLP_HBRBACKGROUND
         return new HandleRef(this, _hwnd);
     }
 
@@ -215,7 +237,7 @@ public sealed class MpvHost : HwndHost
     {
         if (msg == 0x000F && ShowEmpty) { PaintEmpty(hwnd); handled = true; return IntPtr.Zero; } // WM_PAINT
         if (msg == 0x0014) { handled = true; return new IntPtr(1); } // WM_ERASEBKGND
-        if (msg == 0x0005 && ShowEmpty) InvalidateRect(hwnd, IntPtr.Zero, true); // WM_SIZE 重画空状态
+        if (msg == 0x0005) InvalidateRect(hwnd, IntPtr.Zero, false); // WM_SIZE 重画（空状态/画面）
         if (IsMouseMsg(msg)) MouseMessage?.Invoke(msg, wParam, lParam);
         if (IsKeyMsg(msg)) KeyMessage?.Invoke(msg, wParam, lParam);
         return base.WndProc(hwnd, msg, wParam, lParam, ref handled);
@@ -274,6 +296,12 @@ public partial class MainWindow : Window
     private DispatcherTimer? _clickTimer;
     // 右键时序：松开出菜单，再单击消失，再松开无边框
     private bool _rightMenuOpen, _rightSecondPress;
+    private WindowState _lastWindowState = WindowState.Normal;
+    private DispatcherTimer? _redrawTimer;
+    private double _thumbCenterX;
+    [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
+    // 双击判定收紧：不超过系统设置且上限 250ms，位移 4px，避免两次单击误触发
+    private static int DoubleClickMs => (int)Math.Clamp(GetDoubleClickTime(), 200, 250);
 
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
@@ -326,10 +354,27 @@ public partial class MainWindow : Window
             if (e.ClickCount == 2) OnMaximize(this, new RoutedEventArgs());
             else if (WindowState != WindowState.Maximized) DragMove();
         };
-        StateChanged += (_, _) => MaxIcon.Data = Geometry.Parse(
+        StateChanged += (_, _) =>
+        {
+            // 最小化还原/最大化/还原后强制同步子窗尺寸并重绘当前帧，消除白屏/黑条/重复画面
+            if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
+                ScheduleRedraw();
+            _lastWindowState = WindowState;
+            MaxIcon.Data = Geometry.Parse(
             WindowState == WindowState.Maximized
                 ? "M8,8 L20,8 L20,20 L8,20 Z M4,16 L4,4 L16,4"
                 : "M5,5 L19,5 L19,19 L5,19 Z");
+        };
+        Activated += (_, _) => ScheduleRedraw(seek: false);
+        SizeChanged += (_, _) => ScheduleRedraw();
+        // 缩略图预览：自定义定位，正中心对准鼠标 x，固定在进度条上方，钳制在进度条范围内
+        ThumbPopup.CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
+        {
+            double left = Math.Clamp(_thumbCenterX - popupSize.Width / 2, 0,
+                Math.Max(0, targetSize.Width - popupSize.Width));
+            return new[] { new CustomPopupPlacement(
+                new Point(left, -popupSize.Height - 6), PopupPrimaryAxis.Horizontal) };
+        };
         _timer.Tick += (_, _) => RefreshUi();
         _mpv.FileLoaded += _ => Dispatcher.Invoke(OnFileLoaded);
         _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { _loadingPath = null; _loadTimer?.Stop(); ShowState("无法播放此文件", msg); });
@@ -921,12 +966,15 @@ public partial class MainWindow : Window
         string ab = _abA.HasValue && _abB.HasValue
             ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
         ThumbTime.Text = FormatTime(time) + ab;
-        // 小框贴合内容、居中于鼠标位置，夹在进度条范围内不越界；加粗进度条后仍贴其上方
-        double popupW = ThumbPopup.Child is FrameworkElement fe && fe.ActualWidth > 0 ? fe.ActualWidth : 168;
-        double centered = (Progress.ActualWidth - popupW) / 2;
-        ThumbPopup.HorizontalOffset = Math.Clamp(x - popupW / 2, 0, Math.Max(0, Progress.ActualWidth - popupW)) - centered;
-        ThumbPopup.VerticalOffset = -6;
-        if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
+        // 正中心对准鼠标 x；上下固定一条水平线在进度条上方不遮挡；两端钳制不跑出窗口
+        _thumbCenterX = Math.Clamp(x, 0, Progress.ActualWidth);
+        if (ThumbPopup.IsOpen)
+        {
+            // 已打开时强制按新中心重新定位
+            ThumbPopup.HorizontalOffset += 0.001;
+            ThumbPopup.HorizontalOffset -= 0.001;
+        }
+        else ThumbPopup.IsOpen = true;
 
         int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
         _thumbHoverBucket = bucket;
@@ -1245,6 +1293,28 @@ public partial class MainWindow : Window
     }
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
+    // 尺寸/状态变化后防抖重绘：等布局稳定再同步子窗并让 mpv 重画当前帧
+    private void ScheduleRedraw(bool seek = true)
+    {
+        if (WindowState == WindowState.Minimized) return;
+        _redrawTimer?.Stop();
+        _redrawTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _redrawTimer.Tick += (_, _) => { _redrawTimer.Stop(); ForceRedraw(seek); };
+        _redrawTimer.Start();
+    }
+    private void ForceRedraw(bool seek = true)
+    {
+        _host.SyncAndRedraw();
+        if (!seek || _currentIndex < 0 || _host.ShowEmpty) return;
+        // mpv 在窗口隐藏/尺寸变化后可能不重画（白屏/黑条）：exact seek 到当前位置强制出帧，
+        // 暂停状态也显示画面；播放中同样恢复正常画面
+        double pos = _mpv.GetDouble("time-pos");
+        if (pos >= 0)
+            _mpv.Command("seek", pos.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "absolute+exact");
+        _host.SyncAndRedraw();
+    }
+
     // 最大化限制在当前显示器工作区（任务栏上方），底栏不被任务栏挡住；
     // WindowStyle=None + WindowChrome 时系统默认会铺满整屏，必须自己处理
     [StructLayout(LayoutKind.Sequential)]
@@ -1421,6 +1491,7 @@ public partial class MainWindow : Window
         Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
         Topmost = true;
         Activate();
+        ScheduleRedraw();
     }
 
     private DispatcherTimer? _fsBarTimer;
@@ -1452,6 +1523,7 @@ public partial class MainWindow : Window
         Left = _prevBounds.Left; Top = _prevBounds.Top;
         Width = _prevBounds.Width; Height = _prevBounds.Height;
         WindowState = _prevState;
+        ScheduleRedraw(); // 退出全屏/无边框后同步子窗尺寸重绘，消除黑条/重复画面
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1903,9 +1975,9 @@ public partial class MainWindow : Window
                     }
                     if (_suppressNextClickUp) { _suppressNextClickUp = false; break; }
                     if (_dragging) { _dragging = false; break; }
-                    // mpv 子窗口未必有双击消息，手动判定：320ms 内同位置第二次松开 = 双击
-                    if ((DateTime.Now - _lastLeftUpAt).TotalMilliseconds < 320 &&
-                        Math.Abs(x - _lastLeftUpPos.X) < 8 && Math.Abs(y - _lastLeftUpPos.Y) < 8)
+                    // mpv 子窗口未必有双击消息，手动判定：收紧间隔/位移，两次单击不误触发双击
+                    if ((DateTime.Now - _lastLeftUpAt).TotalMilliseconds < DoubleClickMs &&
+                        Math.Abs(x - _lastLeftUpPos.X) <= 4 && Math.Abs(y - _lastLeftUpPos.Y) <= 4)
                     {
                         _lastLeftUpAt = DateTime.MinValue;
                         _clickTimer?.Stop();
@@ -1915,7 +1987,7 @@ public partial class MainWindow : Window
                     _lastLeftUpAt = DateTime.Now;
                     _lastLeftUpPos = new Point(x, y);
                     _clickTimer?.Stop();
-                    _clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+                    _clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(DoubleClickMs) };
                     _clickTimer.Tick += (_, _) =>
                     {
                         _clickTimer.Stop();
@@ -1923,7 +1995,8 @@ public partial class MainWindow : Window
                     };
                     _clickTimer.Start();
                     break;
-                case 0x0203: // 左键双击
+                case 0x0203: // 左键双击（左双击=全屏，与右键无边框严格区分）
+                    _lastLeftUpAt = DateTime.MinValue;
                     _clickTimer?.Stop();
                     _suppressNextClickUp = true; // 双击后的松开不能再触发单击暂停
                     DoMouseAction(_s.MouseLeftDouble);
