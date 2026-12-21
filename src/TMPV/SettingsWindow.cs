@@ -102,10 +102,10 @@ public sealed class SettingsWindow : Window
         chrome.Root.Width = 780; chrome.Root.Height = 598; // 设计尺寸
         // 调小窗口整体等比例缩小；页内放不下仍有右边滚动条（ScrollViewer Auto）
         Content = new Viewbox { Stretch = Stretch.Uniform,
-            StretchDirection = StretchDirection.DownOnly, Child = chrome.Root };
+            StretchDirection = StretchDirection.Both, Child = chrome.Root };
         System.Windows.Shell.WindowChrome.SetWindowChrome(this,
             new System.Windows.Shell.WindowChrome { CaptionHeight = 0,
-                ResizeBorderThickness = new Thickness(6),
+                ResizeBorderThickness = new Thickness(8), // 四边四角都可拖缩放
                 GlassFrameThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(0) });
         ShowPage("外观");
@@ -464,9 +464,18 @@ public sealed class SettingsWindow : Window
             while (grid.RowDefinitions.Count <= row)
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             string action = actions[i];
-            var item = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 16, 5) }; // 摆不下换行，不挤截断
-            item.Children.Add(new TextBlock { Text = L.T(action), Width = 80, FontSize = 11,
-                VerticalAlignment = VerticalAlignment.Center });
+            // 对齐跟后面的框对齐、不跟前面字对齐：标签一列、键框一列，
+            // 换行只在键框列内换，换行后框左边缘与第一行框左边缘对齐
+            var item = new Grid { Margin = new Thickness(0, 5, 16, 5) };
+            item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
+            item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var label = new TextBlock { Text = L.T(action), FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center };
+            item.Children.Add(label);
+            var chips = new WrapPanel { Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(chips, 1);
+            item.Children.Add(chips);
             foreach (string binding in _s.Shortcuts[action].ToList())
             {
                 string captured = binding;
@@ -478,12 +487,12 @@ public sealed class SettingsWindow : Window
                     Width = singleKey ? 58 : double.NaN, MinWidth = 58, // 单键框全部同宽且放得下 Space/Left/Right 不截断
                     HorizontalContentAlignment = HorizontalAlignment.Center, // 字在框里居中
                     VerticalContentAlignment = VerticalAlignment.Center,
-                    Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 6, 0), // 键框与删除×拉开间距不挤
+                    Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1), Margin = new Thickness(0, 2, 6, 2), // 键框与删除×拉开间距不挤
                     ToolTip = conflict ? L.T("快捷键冲突，可自行修改或保留。点击重新录制") : L.T("点击重新录制") };
                 if (conflict) { chip.BorderBrush = Brushes.Red; chip.Foreground = Brushes.Red; }
                 else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
-                item.Children.Add(chip);
+                chips.Children.Add(chip);
                 var del = Visible(new Button { Content = "✕", FontSize = 11,
                     Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(4, 3, 4, 3), MinWidth = 24,
                     ToolTip = L.T("删除此绑定") });
@@ -492,12 +501,12 @@ public sealed class SettingsWindow : Window
                     _s.Shortcuts[action].Remove(captured);
                     _s.Save(); ShowPage("快捷键");
                 };
-                item.Children.Add(del);
+                chips.Children.Add(del);
             }
             var add = Visible(new Button { Content = L.T("+添加"), FontSize = 11, Padding = new Thickness(6, 3, 6, 3), MinWidth = 0 });
             add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
-            item.Children.Add(add);
+            chips.Children.Add(add);
             Grid.SetRow(item, row); Grid.SetColumn(item, col);
             grid.Children.Add(item);
         }
@@ -507,7 +516,8 @@ public sealed class SettingsWindow : Window
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 178, Owner = this,
+        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 178, MinWidth = 260, MinHeight = 140,
+            ResizeMode = ResizeMode.CanResize, Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
