@@ -69,10 +69,10 @@ internal static class ThemeHelper
     public readonly record struct Palette(Color Bg, Color Panel, Color Text, Color Muted,
         Color Border, Color Panel2, Color Hover);
     public static Palette ColorsOf(bool dark) => dark
-        ? new(Color.FromRgb(0x10,0x11,0x16), Color.FromRgb(0x17,0x18,0x1D),
+        ? new(Color.FromRgb(0x10,0x11,0x16), Color.FromRgb(0x10,0x11,0x16), // Panel=Bg：不显示黑线黑边
               Color.FromRgb(0xE8,0xE8,0xEA), Color.FromRgb(0x9A,0x9B,0xA1),
               Color.FromRgb(0x26,0x27,0x2C), Color.FromRgb(0x1E,0x1F,0x24), Color.FromRgb(0x2A,0x2B,0x31))
-        : new(Color.FromRgb(0xF5,0xF5,0xF7), Colors.White,
+        : new(Color.FromRgb(0xF5,0xF5,0xF7), Color.FromRgb(0xF5,0xF5,0xF7), // Panel=Bg：不显示黑线黑边
               Color.FromRgb(0x1D,0x1D,0x1F), Color.FromRgb(0x6E,0x6E,0x73),
               Color.FromRgb(0xD2,0xD2,0xD7), Color.FromRgb(0xF5,0xF5,0xF7), Color.FromRgb(0xE8,0xE8,0xED));
 
@@ -91,7 +91,7 @@ internal static class ThemeHelper
             var pal = ColorsOf(dark); // 与主窗同一色板
             int caption = ColorRef(pal.Panel);
             int text = ColorRef(pal.Text);
-            int border = ColorRef(pal.Border);
+            int border = ColorRef(pal.Panel); // 窗口外框同底色隐藏，不显示黑边
             DwmSetWindowAttribute(hwnd, DwmCaptionColor, ref caption, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmTextColor, ref text, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmBorderColor, ref border, sizeof(int));
@@ -167,7 +167,7 @@ internal static class ThemeHelper
         if (AppIcon != null) window.Icon = AppIcon;
         var root = new Border { BorderThickness = new Thickness(1) };
         root.SetResourceReference(Border.BackgroundProperty, "PanelBrush");
-        root.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        root.BorderBrush = Brushes.Transparent; // 隐藏边框线，保留占位布局不变
         root.SetResourceReference(Border.CornerRadiusProperty, "CornerRadius");
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
