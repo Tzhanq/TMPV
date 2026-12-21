@@ -78,7 +78,7 @@
         </Grid>
 
         <!-- 底部：进度一行 + 按钮一行，只在视频下方 -->
-        <StackPanel x:Name="BottomBar" Grid.Row="1" Background="{DynamicResource PanelBrush}" Padding="12,8,12,10">
+        <Border x:Name="BottomBar" Grid.Row="1" Background="{DynamicResource PanelBrush}" Padding="12,8,12,10"><StackPanel>
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
@@ -121,7 +121,7 @@
                     StrokeThickness="1.8" Data="M4,9 L4,4 L9,4 M20,9 L20,4 L15,4 M4,15 L4,20 L9,20 M20,15 L20,20 L15,20"/>
             </Button>
           </WrapPanel>
-        </StackPanel>
+        </StackPanel></Border>
       </Grid>
 
       <!-- 播放列表 -->
