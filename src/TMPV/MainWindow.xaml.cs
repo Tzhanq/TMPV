@@ -1058,11 +1058,15 @@ public partial class MainWindow : Window
     {
         if (!_fullscreen) return;
         PlaylistPanel.Visibility = Visibility.Visible;
+        if (FullscreenPlaylistPopup.IsOpen) return; // 已贴最右边弹出，鼠标移动不重算不抖
+        // AbsolutePoint 屏幕坐标：右边缘贴屏幕最右边（bounds.Right），
+        // 不再相对 RootGrid 算偏移（曾出现列表不在最右、右侧还露视频）
+        var bounds = CurrentMonitorBounds();
         PlaylistPanel.Width = 230;
-        PlaylistPanel.Height = SafeSize(ActualHeight, MinWindowHeight);
-        FullscreenPlaylistPopup.HorizontalOffset = Math.Max(0, ActualWidth - 230);
-        FullscreenPlaylistPopup.VerticalOffset = 0;
-        if (!FullscreenPlaylistPopup.IsOpen) FullscreenPlaylistPopup.IsOpen = true;
+        PlaylistPanel.Height = SafeSize(bounds.Height, MinWindowHeight);
+        FullscreenPlaylistPopup.HorizontalOffset = bounds.Right - 230;
+        FullscreenPlaylistPopup.VerticalOffset = bounds.Top;
+        FullscreenPlaylistPopup.IsOpen = true;
     }
     private void HideFullscreenPlaylist()
     {
@@ -1094,26 +1098,23 @@ public partial class MainWindow : Window
 
     private void OnTopBarSizeChanged(object sender, SizeChangedEventArgs e) => UpdateTopBarLayout();
 
-    /// <summary>分辨率·解码自动换行：左信息块（止于播放列表隐形分界，不画线）够宽时
-    /// 与文件名同一行；放不下换到文件名下第二行。右侧图标块固定完整显示，文件名省略号配合。</summary>
+    /// <summary>顶栏白条始终单行（取消之前分两行效果）：菜单+TMPV+文件名+分辨率·解码
+    /// 同一行水平居中对齐；窄时文件名省略号、分辨率限宽省略，右侧图标完整不被挤出。
+    /// 白条是 TopBar 整条容器，宽度随窗口整体走：点播放列表隐藏时窗口收窄、
+    /// 白条等比例缩小到该有位置；拖四边四角时白条与播放器整体一起放大缩小。</summary>
     private void UpdateTopBarLayout()
     {
-        if (TopBar.ActualWidth <= 0 || !_playlistVisible) return; // 列表隐藏时文件信息隐藏、图标移左，不走换行判定
-        double rightW = 220; // 前3可移90 + 后4固定右上角130，关闭等图标永不被挤出
-        double available = TopBar.ActualWidth - rightW - 24; // 左块左右边距
-        TxtTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        TxtResolution.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double need = 90 + TxtTitle.DesiredSize.Width + 10 + TxtResolution.DesiredSize.Width; // 菜单+TMPV 约90
-        bool sameLine = string.IsNullOrEmpty(TxtResolution.Text) || need <= available;
-        Grid.SetRow(TxtResolution, sameLine ? 0 : 1);
-        Grid.SetColumn(TxtResolution, sameLine ? 2 : 1);
-        TxtResolution.Margin = sameLine ? new Thickness(10, 0, 0, 0) : new Thickness(0);
-        // 一行/两行都水平对齐：第一行固定 32 高，TMPV/文件名/分辨率/右侧图标中心同一水平线；
-        // 两行时第二行固定 20 高，分辨率在第二行居中，TMPV/三条杠/右侧图标在两行中间居中
-        TopRow2.Height = new GridLength(sameLine ? 0 : 20);
-        TxtResolution.Height = sameLine ? 32 : 20;
-        TxtResolution.Padding = sameLine ? new Thickness(0, 7, 0, 0) : new Thickness(0, 2, 0, 0);
-        TxtResolution.FontSize = sameLine ? 13 : 11;
+        if (TopBar.ActualWidth <= 0 || !_playlistVisible) return; // 列表隐藏时文件信息已隐藏
+        Grid.SetRow(TxtResolution, 0);
+        Grid.SetColumn(TxtResolution, 2);
+        TxtResolution.Margin = new Thickness(10, 0, 0, 0);
+        TxtResolution.Height = 32;
+        TxtResolution.Padding = new Thickness(0, 7, 0, 0);
+        TxtResolution.FontSize = 13;
+        TopRow1.Height = new GridLength(32);
+        // 分辨率限宽：给品牌(约90)+右侧图标(220)+边距+文件名最低30留位，绝不挤出图标
+        double maxRes = Math.Max(0, TopBar.ActualWidth - 220 - 20 - 90 - 10 - 30);
+        TxtResolution.MaxWidth = maxRes;
     }
 
     private void OnThemeToggle(object sender, RoutedEventArgs e)
@@ -1249,8 +1250,8 @@ public partial class MainWindow : Window
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
         // 逻辑：点列表按钮，右边播放列表整体容器直接隐藏/恢复；
-        // 同时隐藏文件路径/文件名/分辨率解码信息，右上角功能按钮移到
-        // 左边与三条杠+TMPV 排一排（排不下两排，一排两排都水平居中）。
+        // 同时立马隐藏文件路径/文件名/分辨率解码信息，右上角功能按钮移到
+        // 左边与三条杠+TMPV 排一排（始终单行，不分两行）。
         // 窗口只收/放列表容器那一份宽，视频画面尺寸位置原样不动，
         // 不缩小放大画面、不重新计算黑边。MinWidth 先放开防竖视频被顶宽变极窄。
         if (_fullscreen || _borderless) return;
@@ -1288,8 +1289,9 @@ public partial class MainWindow : Window
         DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
         ApplyTopBarPlaylistLayout();
     }
-    // 顶栏随播放列表显隐整体切换：显示=文件信息在左、图标在右上方；
-    // 隐藏=文件信息隐藏、图标移到左边与 TMPV 同排（WrapPanel 排不下两排，垂直居中）
+    // 顶栏白条随播放列表显隐整体切换：显示=文件信息在左、图标在右上方；
+    // 隐藏=文件信息立马隐藏、图标移到左边与 TMPV 同排单行；白条宽度随窗口
+    // 整体等比例缩小/放大（拖四边四角同理），不分两行、白条高度恒定
     private void ApplyTopBarPlaylistLayout()
     {
         if (_playlistVisible)
@@ -1319,13 +1321,12 @@ public partial class MainWindow : Window
                 TopLeftGrid.Children.Add(TopRightPanel);
             }
             Grid.SetColumn(TopRightPanel, 1); Grid.SetRow(TopRightPanel, 0);
-            Grid.SetRowSpan(TopRightPanel, 2);
+            Grid.SetRowSpan(TopRightPanel, 1);
             TopRightPanel.HorizontalAlignment = HorizontalAlignment.Left;
             TopRightPanel.VerticalAlignment = VerticalAlignment.Center;
             TopRightPanel.Margin = new Thickness(2, 0, 0, 0);
             TopRightColumn.Width = new GridLength(0);
-            TopRow1.Height = GridLength.Auto; // 一排 32 / 两排自动长高，品牌与图标整体居中
-            TopRow2.Height = new GridLength(0);
+            TopRow1.Height = new GridLength(32); // 始终单行 32 高，不分两行
         }
     }
 
@@ -1795,12 +1796,14 @@ public partial class MainWindow : Window
     {
         if (!_fullscreen) return;
         BottomBar.Visibility = Visibility.Visible;
-        BottomBar.Width = SafeSize(ActualWidth, MinWindowWidth);
+        if (FullscreenBarPopup.IsOpen) return; // 已贴最下面弹出，鼠标移动不重算不抖
+        var bounds = CurrentMonitorBounds(); // AbsolutePoint 屏幕坐标贴最下面
+        BottomBar.Width = SafeSize(bounds.Width, MinWindowWidth);
         BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
         double barH = Math.Max(24, BottomBar.DesiredSize.Height);
-        FullscreenBarPopup.HorizontalOffset = 0;
-        FullscreenBarPopup.VerticalOffset = Math.Max(0, ActualHeight - barH);
-        if (!FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = true; // 移到最下面立马弹出
+        FullscreenBarPopup.HorizontalOffset = bounds.Left;
+        FullscreenBarPopup.VerticalOffset = bounds.Bottom - barH;
+        FullscreenBarPopup.IsOpen = true; // 移到最下面立马弹出
     }
     private void HideFullscreenBar()
     {
