@@ -23,7 +23,12 @@
   <Target Name="GenerateAppIcon" BeforeTargets="BeforeBuild;CoreCompile"
           Inputs="Assets\icon.svg;..\..\tools\make-icon.ps1" Outputs="obj\app.ico"
           Condition="'$(OS)' == 'Windows_NT'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\make-icon.ps1&quot; -Out &quot;$(MSBuildProjectDirectory)\obj\app.ico&quot;" />
+    <Exec Command="pwsh -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\make-icon.ps1&quot; -Out &quot;$(MSBuildProjectDirectory)\obj\app.ico&quot;"
+          ConsoleToMSBuild="true" ContinueOnError="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="IconLog" />
+      <Output TaskParameter="ExitCode" PropertyName="IconExit" />
+    </Exec>
+    <Error Condition="'$(IconExit)' != '0'" Text="make-icon failed ($(IconExit)): $(IconLog)" />
   </Target>
 
   <!-- 构建前下载并解压 libmpv-2.dll（已缓存则跳过）。下载/解压失败直接报错，不静默缺失。 -->
