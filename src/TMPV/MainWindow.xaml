@@ -231,9 +231,8 @@
         </Popup>
       </Grid>
 
-      <!-- 竖分界线：顶栏下到窗口底部，视频区与播放列表明确分界 -->
-      <Border x:Name="PlaylistDivider" Grid.Column="1"
-              Background="{DynamicResource BorderBrush}"/>
+      <!-- 隐形分界：只保留 1px 布局占位与显隐功能，不显示黑线黑边 -->
+      <Border x:Name="PlaylistDivider" Grid.Column="1" Background="Transparent"/>
 
       <!-- 播放列表 -->
       <Grid x:Name="PlaylistPanel" Grid.Column="2" Background="{DynamicResource PanelBrush}">
