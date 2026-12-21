@@ -335,7 +335,7 @@ public sealed class SettingsWindow : Window
         _content.Children.Add(grid);
 
         Group("系统");
-        var assoc = new Button { Content = L.T("设为默认播放器") }, HorizontalAlignment = HorizontalAlignment.Left };
+        var assoc = new Button { Content = L.T("设为默认播放器"), HorizontalAlignment = HorizontalAlignment.Left };
         assoc.Click += (_, _) =>
         {
             RegisterFileAssociation();
@@ -386,7 +386,7 @@ public sealed class SettingsWindow : Window
                 };
                 item.Children.Add(del);
             }
-            var add = new Button { Content = L.T("+添加") }, FontSize = 11 };
+            var add = new Button { Content = L.T("+添加"), FontSize = 11 };
             add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
             item.Children.Add(add);
@@ -399,7 +399,7 @@ public sealed class SettingsWindow : Window
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = L.T("录制快捷键") }, Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
+        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
@@ -446,7 +446,7 @@ public sealed class SettingsWindow : Window
         var folderRow = new StackPanel { Orientation = Orientation.Horizontal };
         var box = new TextBox { Text = _s.ExportFolder, Width = 320 };
         box.LostFocus += (_, _) => { _s.ExportFolder = box.Text; _s.Save(); };
-        var pick = new Button { Content = L.T("选择文件夹") }, Margin = new Thickness(8, 0, 0, 0) };
+        var pick = new Button { Content = L.T("选择文件夹"), Margin = new Thickness(8, 0, 0, 0) };
         pick.Click += (_, _) =>
         {
             var dlg = new OpenFolderDialog();
