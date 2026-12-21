@@ -9,8 +9,37 @@
     <RootNamespace>TMPV</RootNamespace>
     <Version>1.0.0</Version>
     <Description>基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。</Description>
+    <!-- libmpv 自动打包：固定版本，来源 SourceForge mpv-player-windows 官方 dev 构建 -->
+    <LibMpvArchive>mpv-dev-x86_64-20261108-git-55d3feb45c.7z</LibMpvArchive>
+    <LibMpvUrl>https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$(LibMpvArchive)</LibMpvUrl>
+    <LibMpvCacheDir>$(MSBuildProjectDirectory)\obj\libmpv\</LibMpvCacheDir>
   </PropertyGroup>
   <ItemGroup>
     <None Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- 构建前下载并解压 libmpv-2.dll（已缓存则跳过）。下载/解压失败直接报错，不静默缺失。 -->
+  <Target Name="DownloadLibMpv" BeforeTargets="BeforeBuild"
+          Condition="'$(OS)' == 'Windows_NT' and !Exists('$(LibMpvCacheDir)libmpv-2.dll')">
+    <Message Importance="high" Text="下载 libmpv: $(LibMpvUrl)" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $dir='$(LibMpvCacheDir)'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $arc=Join-Path $dir '$(LibMpvArchive)'; Invoke-WebRequest -Uri '$(LibMpvUrl)' -OutFile $arc -UseBasicParsing; $seven='C:\Program Files\7-Zip\7z.exe'; if (-not (Test-Path $seven)) { $seven=(Get-Command 7z -ErrorAction Stop).Source }; &amp; $seven x -y -o$dir $arc | Out-Null; if ($LASTEXITCODE -ne 0) { throw '7z 解压 libmpv 失败' }; if (-not (Test-Path (Join-Path $dir 'libmpv-2.dll'))) { throw '解压后未找到 libmpv-2.dll' }&quot;" />
+  </Target>
+
+  <!-- 构建后把 libmpv-2.dll 与许可证说明复制到输出目录 -->
+  <Target Name="CopyLibMpvToOutput" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
+    <Error Condition="!Exists('$(LibMpvCacheDir)libmpv-2.dll')"
+           Text="libmpv-2.dll 缺失：自动下载未成功，构建中止（不产出不能播放的包）。" />
+    <Copy SourceFiles="$(LibMpvCacheDir)libmpv-2.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- publish 后同样复制到 publish 目录 -->
+  <Target Name="CopyLibMpvToPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
+    <Error Condition="!Exists('$(LibMpvCacheDir)libmpv-2.dll')"
+           Text="libmpv-2.dll 缺失：自动下载未成功，publish 中止。" />
+    <Copy SourceFiles="$(LibMpvCacheDir)libmpv-2.dll" DestinationFolder="$([System.IO.Path]::GetFullPath('$(PublishDir)'))" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md"
+          DestinationFolder="$([System.IO.Path]::GetFullPath('$(PublishDir)'))" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
