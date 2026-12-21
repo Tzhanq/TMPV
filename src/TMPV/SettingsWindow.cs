@@ -316,15 +316,27 @@ public sealed class SettingsWindow : Window
             Value = Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 100, VerticalAlignment = VerticalAlignment.Center };
         var opacityText = new TextBlock { Text = $"{opacitySlider.Value:0}%", Margin = new Thickness(10, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center, Width = 44 };
+        // 拖动卡顿根源：每像素都写盘 Save + 全量 ApplyTheme（解码背景图等）。
+        // 改为文字即时、应用合并防抖 90ms、松手立即落盘，拖动跟手不卡。
+        var opacityTimer = new System.Windows.Threading.DispatcherTimer
+            { Interval = TimeSpan.FromMilliseconds(90) };
+        opacityTimer.Tick += (_, _) =>
+        {
+            opacityTimer.Stop(); _s.Save(); _main.ApplyTheme(light: true);
+        };
         opacitySlider.ValueChanged += (_, _) =>
         {
             _s.FrameOpacity = opacitySlider.Value / 100.0;
             opacityText.Text = $"{opacitySlider.Value:0}%";
-            _s.Save(); _main.ApplyTheme(); // 实时生效
+            opacityTimer.Stop(); opacityTimer.Start();
+        };
+        opacitySlider.PreviewMouseUp += (_, _) =>
+        {
+            opacityTimer.Stop(); _s.Save(); _main.ApplyTheme(light: true);
         };
         opacityRow.Children.Add(opacitySlider); opacityRow.Children.Add(opacityText);
-        Row("边框透明度", opacityRow);
-        Note("注：边框透明度只影响顶栏、底栏、播放列表等外框，视频画面不受影响。");
+        Row("整体透明度", opacityRow);
+        Note("注：整体透明度含顶栏、底栏、播放列表与中间视频画面同步透明；文字信息透明度不改变。");
 
         Group("背景图片（皮肤）");
         var bgRow = new StackPanel { Orientation = Orientation.Horizontal };

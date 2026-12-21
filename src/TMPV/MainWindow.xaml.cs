@@ -1181,28 +1181,27 @@ public partial class MainWindow : Window
             : null;
     }
 
-    internal void ApplyTheme()
+    private string? _bgImageLoadedPath; private ImageBrush? _bgImageBrush; // 背景图缓存，拖滑杆不反复解码
+    internal void ApplyTheme(bool light = false)
     {
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
-        double frameOpacity = Math.Clamp(_s.FrameOpacity, 0.2, 1.0); // 边框透明度，视频不受影响
+        double frameOpacity = Math.Clamp(_s.FrameOpacity, 0.2, 1.0); // 整体透明度（含视频中间）
         var pal = ThemeHelper.ColorsOf(dark); // 色板单一来源，白天/夜晚只是分
-        // 边框透明度只在窗口内向背景色混合，刷子永远不透明（alpha=255）：
-        // 半透明刷子在切换瞬间会露出桌面形成透明条/闪烁，这是根源之一。
-        Color Blend(Color c) => Color.FromRgb(
-            (byte)Math.Round(c.R * frameOpacity + pal.Bg.R * (1 - frameOpacity)),
-            (byte)Math.Round(c.G * frameOpacity + pal.Bg.G * (1 - frameOpacity)),
-            (byte)Math.Round(c.B * frameOpacity + pal.Bg.B * (1 - frameOpacity)));
-        SolidColorBrush Frame(Color c) => FrozenBrush(Blend(c)); // 变化新建冻结刷子替换，绝不改已冻结对象
-        res["BgBrush"] = FrozenBrush(pal.Bg); // 根背景永远不透明，切换间隙不露桌面
-        res["PanelBrush"] = Frame(pal.Panel); // 白天苹果白
+        // 整体透明：所有底色/面板/中间区刷子带 alpha 同步透明；
+        // 文字/次要文字/强调色永远不透明（alpha=255），绝对不随滑杆变。
+        byte alpha = (byte)Math.Round(frameOpacity * 255);
+        SolidColorBrush Frame(Color c) => FrozenBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+        res["BgBrush"] = Frame(pal.Bg);
+        res["PanelBrush"] = Frame(pal.Panel); // 白天苹果白（20% 时为 20% 不透明）
         res["VideoBgBrush"] = FrozenBrush(Colors.Black); // mpv 画面内黑边纯黑
-        res["VideoAreaBrush"] = FrozenBrush(pal.VideoArea); // 中间底色：白天苹果灰 #EDEDEF
-        res["TextBrush"] = FrozenBrush(pal.Text);
+        res["VideoAreaBrush"] = Frame(pal.VideoArea); // 中间底色苹果灰同步透明
+        res["TextBrush"] = FrozenBrush(pal.Text); // 文字信息透明度绝对不改变
         res["MutedBrush"] = FrozenBrush(pal.Muted);
-        res["BorderBrush"] = FrozenBrush(pal.Border); // 分割线颜色，不随透明度变淡消失
+        res["BorderBrush"] = Frame(pal.Border); // 分割线随整体透明
         res["PanelBrush2"] = Frame(pal.Panel2);
         res["HoverBrush"] = Frame(pal.Hover);
+        _host.SetOpacity(frameOpacity); // 视频画面子窗同步 alpha，文字不在子窗内
         ThemeIcon.Data = FrozenGeometry(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
@@ -1218,18 +1217,28 @@ public partial class MainWindow : Window
         res["TrackRadius"] = new CornerRadius(rounded ? 4 : 0);
         res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null) chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
+        if (chrome != null)
+        {
+            chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
+            // 透明时整窗玻璃让 alpha 底色透出桌面；100% 关玻璃走不透明快路径。
+            // 不用 AllowsTransparency 分层主窗（曾致黑屏只有声音，画面优先）。
+            chrome.GlassFrameThickness = frameOpacity < 0.999
+                ? new Thickness(-1) : new Thickness(0);
+        }
+        if (light) return; // 拖透明滑杆轻量路径：只换刷子/玻璃/视频 alpha，不做重活
         ThemeHelper.ApplyToAllWindows(); // 所有窗口标题栏/边框/圆角跟主题
         ApplyWindowClip();
         if (!string.IsNullOrEmpty(_s.BackgroundImage) && File.Exists(_s.BackgroundImage))
         {
             try
             {
-                var img = new BitmapImage(new Uri(_s.BackgroundImage)); img.Freeze();
-                var ib = new ImageBrush(img) { Stretch = Stretch.UniformToFill }; ib.Freeze();
-                RootGrid.Background = ib;
-                var panel = ((SolidColorBrush)res["PanelBrush"]).Color;
-                res["PanelBrush"] = FrozenBrush(Color.FromRgb(panel.R, panel.G, panel.B)); // 背景图下仍不透明，防切换露桌面
+                if (_bgImageBrush == null || _bgImageLoadedPath != _s.BackgroundImage)
+                {
+                    var img = new BitmapImage(new Uri(_s.BackgroundImage)); img.Freeze();
+                    _bgImageBrush = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
+                    _bgImageBrush.Freeze(); _bgImageLoadedPath = _s.BackgroundImage;
+                }
+                RootGrid.Background = _bgImageBrush; // 缓存复用，不反复解码大图卡滑杆
             }
             catch { RootGrid.Background = null; }
         }

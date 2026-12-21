@@ -42,6 +42,8 @@ public sealed class MpvHost : HwndHost
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, int colorKey, byte alpha, uint flags);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
@@ -79,6 +81,32 @@ public sealed class MpvHost : HwndHost
     private int _bg = 0x000000, _text = 0xEAE8E8, _muted = 0xA19B9A, _accent = 0xF6823B;
 
     private static int ColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
+    /// <summary>视频中间同步透明：只给视频宿主子窗加分层 alpha，
+    /// 主窗文字/图标在父窗表面，透明度绝对不变。100% 时移除分层样式
+    /// 恢复完全不透明（画面/流畅优先，默认不走分层路径）。</summary>
+    public void SetOpacity(double opacity)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        const int GWL_EXSTYLE = -20;
+        const long WS_EX_LAYERED = 0x00080000;
+        long ex = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
+        if (opacity >= 0.999)
+        {
+            if ((ex & WS_EX_LAYERED) != 0)
+            {
+                SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(ex & ~WS_EX_LAYERED));
+                InvalidateRect(_hwnd, IntPtr.Zero, false);
+            }
+        }
+        else
+        {
+            if ((ex & WS_EX_LAYERED) == 0)
+                SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_LAYERED));
+            SetLayeredWindowAttributes(_hwnd, 0,
+                (byte)Math.Round(Math.Clamp(opacity, 0.2, 1.0) * 255), 0x2); // LWA_ALPHA
+        }
+    }
+
     public void SetColors(Color bg, Color text, Color muted, Color accent)
     {
         _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
