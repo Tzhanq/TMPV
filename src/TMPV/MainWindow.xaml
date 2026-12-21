@@ -5,10 +5,10 @@
         WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="False"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver"
-        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp" PreviewMouseWheel="OnWindowPreviewMouseWheel"
+        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp" PreviewMouseWheel="OnWindowPreviewMouseWheel" PreviewMouseMove="OnWindowPreviewMouseMove"
         KeyboardNavigation.TabNavigation="None" KeyboardNavigation.ControlTabNavigation="None">
   <WindowChrome.WindowChrome>
-    <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0"/>
+    <WindowChrome CaptionHeight="0" ResizeBorderThickness="8" CornerRadius="0" GlassFrameThickness="0"/>
   </WindowChrome.WindowChrome>
   <!-- 容器层级（总→分）：一级 RootGrid
        二级 TopBar / BodyGrid
@@ -39,7 +39,7 @@
           <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <!-- 三条杠 + TMPV 同一容器绑定，跨两行垂直居中 -->
-        <StackPanel Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Orientation="Horizontal"
+        <StackPanel x:Name="TopBrand" Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Orientation="Horizontal"
                     VerticalAlignment="Center">
           <Button x:Name="BtnMainMenu" Width="32" Height="32" Padding="0" ToolTip="主菜单" Click="OnMainMenu"
                   VerticalAlignment="Center">
@@ -58,7 +58,7 @@
                    Foreground="{DynamicResource MutedBrush}"/>
       </Grid>
       <!-- 右块：图标间距放宽，距右边缘留边距，任何宽度完整显示 -->
-      <StackPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+      <WrapPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                   HorizontalAlignment="Right" Margin="0,0,10,0">
 <Button x:Name="BtnTheme" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
           <Path x:Name="ThemeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -92,7 +92,7 @@
           <Path Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M5,5 L19,19 M19,5 L5,19"/>
         </Button>
-            </StackPanel>
+            </WrapPanel>
     </Grid>
 
     <!-- 二级主体容器：左视频列 + 右播放列表整高 -->
