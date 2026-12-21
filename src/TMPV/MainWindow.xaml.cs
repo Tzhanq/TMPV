@@ -321,6 +321,9 @@ public partial class MainWindow : Window
     private bool _suppressNextClickUp;
     private bool _playlistVisible = true;
     private DateTime _suppressFitUntil = DateTime.MinValue;
+    private bool _isSizing;               // 用户拖动缩放中：周期适配不许插手打架
+    private bool _hasSizingStart;
+    private RectNative _sizingStart;      // 拖动开始时的窗口矩形（物理像素），缩小绝不反放大
     private bool _eofHandled; // keep-open=yes 时 mpv 不发 END_FILE，靠 eof-reached 轮询触发播放模式 // 播放列表切换后短暂禁止比例适配，防连环收缩
     private string _lastResolution = "";
     private bool? _lastPaused;
@@ -761,16 +764,15 @@ public partial class MainWindow : Window
             SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002); // 持续 + 系统 + 显示
         else
             SetThreadExecutionState(0x80000000); // 暂停/关闭开关时释放
-        if (_refreshCount % 4 == 2 && _s.FitWindowToVideo && !_fullscreen && !_borderless &&
+        if (_refreshCount % 4 == 2 && _s.FitWindowToVideo && !_isSizing && !_fullscreen && !_borderless &&
             WindowState == WindowState.Normal && _host.ActualHeight > 0)
         {
             // 工具栏换行等布局变化后画面框比例偏了就再适配，黑边不残留
-            double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
-            if (dw > 0 && dh > 0)
+            double want = VideoAspect(); // 视频实际宽高比通用计算，任何比例（含不常见比例）都适配
+            if (want > 0)
             {
-                if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
-                double want = dw / dh, have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo(); // 1% 容差，4:3 等比例黑边不残留
+                double have = _host.ActualWidth / _host.ActualHeight;
+                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo(anchorTopLeft: true);
             }
         }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
@@ -1508,8 +1510,135 @@ public partial class MainWindow : Window
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct PointNative { public int X, Y; }
+    [DllImport("user32.dll", EntryPoint = "GetWindowRect")]
+    private static extern bool GetWindowRectMain(IntPtr hwnd, out RectNative rect);
+
+    /// <summary>当前视频显示宽高比（含旋转互换）；取不到返回 0。</summary>
+    private double VideoAspect()
+    {
+        double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
+        if (dw <= 0 || dh <= 0)
+        {
+            dw = _mpv.GetDouble("video-params/w"); dh = _mpv.GetDouble("video-params/h");
+        }
+        if (dw <= 0 || dh <= 0) return 0;
+        if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
+        return dw / dh;
+    }
+
+    /// <summary>
+    /// 单边/四角拖动实时等比例约束（WM_SIZING）：拖动中同步另一边，
+    /// 黑边在拖动当下就消除，不等松手后的周期适配（那就是“跟不上、反应慢”）。
+    /// 以用户拖动为主：用户缩小，另一边只许跟着缩小或不动，绝不为消黑边反放大；
+    /// 用户放大，另一边同步放大，但不超出工作区（超出就把拖动边收回）。
+    /// 画面比例跟随关闭、全屏、无边框、最大化、无视频时不约束。
+    /// </summary>
+    private bool ConstrainSizing(IntPtr hwnd, int edge, IntPtr lParam)
+    {
+        if (!_s.FitWindowToVideo || _fullscreen || _borderless ||
+            WindowState != WindowState.Normal || _currentIndex < 0 || _host.ShowEmpty) return false;
+        double aspect = VideoAspect();
+        if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return false;
+        var r = Marshal.PtrToStructure<RectNative>(lParam);
+        if (!_hasSizingStart)
+        {
+            // 没收到 WM_ENTERSIZEMOVE 时，当前窗口矩形就是拖动前尺寸
+            if (GetWindowRectMain(hwnd, out var cur)) { _sizingStart = cur; _hasSizingStart = true; }
+            else { _sizingStart = r; _hasSizingStart = true; }
+        }
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double sx = dpi.DpiScaleX, sy = dpi.DpiScaleY;
+        // 非视频占位（顶栏+底栏+播放列表等）：拖动中布局换行会变，每条消息取当前值实时修正
+        double chromeW = Math.Max(0, ActualWidth - _host.ActualWidth) * sx;
+        double chromeH = Math.Max(0, ActualHeight - _host.ActualHeight) * sy;
+        double minW = Math.Max(200 * sx, MinWidth * sx);
+        double minH = Math.Max(150 * sy, MinHeight * sy);
+        // 等比例下的有效最小尺寸：另一边也不能低于最小值，拖动边到此为止不再缩
+        minW = Math.Max(minW, chromeW + Math.Max(50, minH - chromeH) * aspect);
+        minH = Math.Max(minH, chromeH + Math.Max(50, minW - chromeW) / aspect);
+        double startW = _sizingStart.Right - _sizingStart.Left;
+        double startH = _sizingStart.Bottom - _sizingStart.Top;
+        // 工作区上限（物理像素）：放大不许超出，超出把拖动边收回保持比例
+        double maxW = double.MaxValue, maxH = double.MaxValue;
+        IntPtr monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+        {
+            maxW = info.Work.Right - info.Work.Left;
+            maxH = info.Work.Bottom - info.Work.Top;
+        }
+        bool left = edge is 1 or 4 or 7, right = edge is 2 or 5 or 8;
+        bool top = edge is 3 or 4 or 5, bottom = edge is 6 or 7 or 8;
+        double w = r.Right - r.Left, h = r.Bottom - r.Top;
+        if (left || right)
+        {
+            // 横向拖动（含四角）：宽以用户拖动为准，高同步
+            w = Math.Clamp(w, minW, maxW);
+            h = chromeH + Math.Max(50, w - chromeW) / aspect;
+            if (top || bottom)
+            {
+                // 四角：高也不能超过用户拖到的高，取放得下的那个（只缩不涨）
+                double userH = Math.Clamp(r.Bottom - r.Top, minH, maxH);
+                if (h > userH) { h = userH; w = chromeW + Math.Max(50, h - chromeH) * aspect; }
+            }
+            else if (w < startW)
+            {
+                // 单边缩小：高只许跟着缩，绝不为消黑边把窗口再放大
+                h = Math.Min(h, Math.Max(minH, startH));
+            }
+            else if (h > maxH)
+            {
+                h = maxH; w = chromeW + Math.Max(50, h - chromeH) * aspect;
+            }
+        }
+        else if (top || bottom)
+        {
+            // 纵向单边拖动：高以用户拖动为准，宽同步
+            h = Math.Clamp(h, minH, maxH);
+            w = chromeW + Math.Max(50, h - chromeH) * aspect;
+            if (h < startH)
+                w = Math.Min(w, Math.Max(minW, startW)); // 缩小绝不反放大宽
+            else if (w > maxW)
+            {
+                w = maxW; h = chromeH + Math.Max(50, w - chromeW) / aspect;
+            }
+        }
+        else return false;
+        int iw = (int)Math.Round(w), ih = (int)Math.Round(h);
+        // 锚定未拖动的那条边：拖左锚右、拖上锚下、单边横拖锚顶、单边纵拖锚左，窗口不跳
+        if (left) r.Left = r.Right - iw; else r.Right = r.Left + iw;
+        if (top) r.Top = r.Bottom - ih; else r.Bottom = r.Top + ih;
+        Marshal.StructureToPtr(r, lParam, false);
+        return true;
+    }
+
     private IntPtr MaximizeHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x0231) // WM_ENTERSIZEMOVE：记下拖动前尺寸，缩小判断以此为准
+        {
+            _isSizing = true;
+            if (GetWindowRectMain(hwnd, out var cur)) { _sizingStart = cur; _hasSizingStart = true; }
+            return IntPtr.Zero;
+        }
+        if (msg == 0x0232) // WM_EXITSIZEMOVE：松手后只做一次只缩不涨的残差修正（工具栏换行等）
+        {
+            _isSizing = false; _hasSizingStart = false;
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo(anchorTopLeft: true));
+            return IntPtr.Zero;
+        }
+        if (msg == 0x0214) // WM_SIZING：拖动中实时等比例约束，黑边当下消除
+        {
+            try
+            {
+                if (ConstrainSizing(hwnd, wParam.ToInt32(), lParam))
+                {
+                    handled = true;
+                    return new IntPtr(1); // TRUE：已改矩形，系统按新矩形缩放
+                }
+            }
+            catch { /* 约束失败交回系统默认缩放，不卡拖动 */ }
+            return IntPtr.Zero;
+        }
         if (msg != 0x0024 || _fullscreen || _borderless) return IntPtr.Zero; // WM_GETMINMAXINFO
         try
         {
@@ -2186,38 +2315,37 @@ public partial class MainWindow : Window
     /// 按视频显示宽高比调整窗口尺寸（播放列表/顶栏/底栏占位不变），
     /// 不超出工作区。全屏/无边框/最大化时不调整（屏幕/画面矩形已定）。
     /// </summary>
-    internal void FitWindowToVideo()
+    internal void FitWindowToVideo(bool anchorTopLeft = false)
     {
-        if (!_s.FitWindowToVideo || _fullscreen || _borderless ||
+        if (!_s.FitWindowToVideo || _fullscreen || _borderless || _isSizing ||
             WindowState != WindowState.Normal || _currentIndex < 0) return;
         if (DateTime.Now < _suppressFitUntil) return; // 播放列表刚切换，布局未稳不适配
-        double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
-        if (dw <= 0 || dh <= 0)
-        {
-            dw = _mpv.GetDouble("video-params/w"); dh = _mpv.GetDouble("video-params/h");
-        }
-        if (dw <= 0 || dh <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return;
-        if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
-        double aspect = dw / dh;
+        double aspect = VideoAspect(); // 实际宽高比通用计算，不写死任何比例，切换/旋转后都通用
+        if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return;
         double chromeW = Math.Max(0, Width - _host.ActualWidth);
         double chromeH = Math.Max(0, Height - _host.ActualHeight);
         var work = SystemParameters.WorkArea;
         double maxVideoW = Math.Max(200, work.Width - chromeW);
         double maxVideoH = Math.Max(150, work.Height - chromeH);
-        // 以当前画面宽为基准等比例缩放，超高/超宽再整体缩小到工作区内
-        double videoW = Math.Min(_host.ActualWidth, maxVideoW);
+        // 装进当前画面框内等比例：只缩不涨。用户刚把窗口缩小，
+        // 绝不为消黑边再把某一边放大回去（以用户拖动为主）
+        double videoW = Math.Min(Math.Min(_host.ActualWidth, maxVideoW),
+                                 Math.Min(_host.ActualHeight, maxVideoH) * aspect);
         double videoH = videoW / aspect;
-        if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double minW = _playlistVisible ? 560 : 360;
         if (videoW + chromeW < minW) { videoW = minW - chromeW; videoH = videoW / aspect; }
         if (videoH + chromeH < 300) { videoH = 300 - chromeH; videoW = videoH * aspect; }
+        if (videoW > maxVideoW) { videoW = maxVideoW; videoH = videoW / aspect; }
+        if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = videoW + chromeW, newH = videoH + chromeH;
-        MinWidth = minW; MinHeight = 300; // 列表显示时保护最小宽，不被挤成极窄 // 竖屏窗口可以窄，不被最小尺寸顶出黑边
-        if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
+        MinWidth = Math.Min(minW, newW); MinHeight = Math.Min(300, newH); // 最小尺寸不许顶出黑边
+        if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return;
         double cx = Left + Width / 2, cy = Top + Height / 2;
+        double oldLeft = Left, oldTop = Top;
         Width = newW; Height = newH;
-        Left = Math.Clamp(cx - newW / 2, work.Left, Math.Max(work.Left, work.Right - newW));
-        Top = Math.Clamp(cy - newH / 2, work.Top, Math.Max(work.Top, work.Bottom - newH));
+        // 拖动松手/布局残差修正锚定左上角不跳位；切换视频/旋转保持中心
+        Left = Math.Clamp(anchorTopLeft ? oldLeft : cx - newW / 2, work.Left, Math.Max(work.Left, work.Right - newW));
+        Top = Math.Clamp(anchorTopLeft ? oldTop : cy - newH / 2, work.Top, Math.Max(work.Top, work.Bottom - newH));
         ScheduleRedraw();
     }
 
