@@ -493,19 +493,6 @@ public sealed class SettingsWindow : Window
             grid.Children.Add(item);
         }
         _content.Children.Add(grid);
-        // 鼠标中键控制：快捷键页也能看/改，按一下默认无边框，与鼠标页同一设置同步
-        Group("鼠标中键");
-        var midRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
-        midRow.Children.Add(new TextBlock { Text = L.T("无边框（只展示视频）"), Width = 80, FontSize = 11,
-            VerticalAlignment = VerticalAlignment.Center });
-        var midChip = Visible(new Button { Content = L.T("中键单击"), FontSize = 11, Width = 76, MinWidth = 76,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 10, 0),
-            ToolTip = L.T("按一下鼠标中键触发右侧动作") });
-        midRow.Children.Add(midChip);
-        string[] midActions = { "无动作", "暂停/播放", "全屏播放", "无边框（只展示视频）", "打开菜单", "静音", "上一个视频", "下一个视频" };
-        midRow.Children.Add(Combo(midActions, _s.MouseMiddleClick, v => _s.MouseMiddleClick = v, width: 180));
-        _content.Children.Add(midRow);
         Note("注：快捷键仅在 TMPV 窗口内生效。单键单独触发；组合键须同时按下；多个小框任意一个单独触发。冲突项标红提示，可自行修改或保留。右键小框删除该绑定。");
     }
 
