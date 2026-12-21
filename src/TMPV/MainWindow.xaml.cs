@@ -437,9 +437,9 @@ public partial class MainWindow : Window
                 new Point(left, -popupSize.Height - 6), PopupPrimaryAxis.Horizontal) };
         };
         _timer.Tick += (_, _) => RefreshUi();
-        _mpv.FileLoaded += _ => Dispatcher.Invoke(OnFileLoaded);
-        _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { _loadingPath = null; _loadTimer?.Stop(); ShowState("无法播放此文件", msg); });
-        _mpv.EndOfFile += () => Dispatcher.Invoke(OnEndOfFile);
+        _mpv.FileLoaded += _ => Dispatcher.BeginInvoke(OnFileLoaded);
+        _mpv.PlaybackError += msg => Dispatcher.BeginInvoke(() => { _loadingPath = null; _loadTimer?.Stop(); ShowState("无法播放此文件", msg); });
+        _mpv.EndOfFile += () => Dispatcher.BeginInvoke(OnEndOfFile);
         ApplyTheme();
         UpdatePlayModeIcon();
         UpdateTooltips();
@@ -591,7 +591,7 @@ public partial class MainWindow : Window
                 double dur = 0;
                 for (int i = 0; i < 30 && dur <= 0; i++) { Thread.Sleep(100); dur = probe.GetDouble("duration"); }
                 if (dur > 0)
-                    Dispatcher.Invoke(() =>
+                    Dispatcher.BeginInvoke(() =>
                     {
                         item.DurationText = FormatTime(dur);
                         PlaylistBox.Items.Refresh();
@@ -1076,7 +1076,7 @@ public partial class MainWindow : Window
         _thumbHoverBucket = bucket;
         lock (_thumbLock)
         {
-            if (_thumbCache.TryGetValue(bucket, out var cached)) { ThumbImage.Source = cached; return; }
+            if (_thumbCache.TryGetValue(bucket, out var cached)) { ThumbImage.Source = cached.PixelWidth > 0 ? cached : null; return; }
         }
         // 磁盘缓存命中直接秒显；未命中优先插队生成（无防抖）
         string file = _playlist[_currentIndex].Path;
@@ -1168,16 +1168,17 @@ public partial class MainWindow : Window
                     {
                         lock (_thumbLock) _thumbCache[bucket] = img;
                         if (bucket == _thumbHoverBucket)
-                            Dispatcher.Invoke(() =>
+                            Dispatcher.BeginInvoke(() =>
                             {
                                 if (ThumbPopup.IsOpen && bucket == _thumbHoverBucket)
-                                    ThumbImage.Source = img;
+                                    ThumbImage.Source = img; // img 已 Freeze，可跨线程
                             });
                     }
                     else
                     {
                         // 生成失败标记占位避免死循环重试（悬停时只显示时间）
-                        lock (_thumbLock) _thumbCache[bucket] = new BitmapImage();
+                        var empty = new BitmapImage(); empty.Freeze(); // 后台创建必须冻结，否则 UI 赋值跨线程报错
+                        lock (_thumbLock) _thumbCache[bucket] = empty;
                     }
                     if (_thumbPriority == bucket) _thumbPriority = -1;
                     Thread.Sleep(30); // 限速，不抢播放
@@ -1187,7 +1188,7 @@ public partial class MainWindow : Window
             finally
             {
                 lock (_thumbLock) _thumbWorkerRunning = false;
-                if (gen != _thumbGen) Dispatcher.Invoke(StartThumbPregeneration); // 换视频后接续预生成
+                if (gen != _thumbGen) Dispatcher.BeginInvoke(StartThumbPregeneration); // 换视频后接续预生成
             }
         }) { IsBackground = true, Name = "tmpv-thumbs" };
         thread.Start();
@@ -1319,20 +1320,20 @@ public partial class MainWindow : Window
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
         byte frameA = (byte)Math.Round(Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 255); // 边框透明度，视频不受影响
-        SolidColorBrush Frame(Color c) => new(Color.FromArgb(frameA, c.R, c.G, c.B));
+        SolidColorBrush Frame(Color c) { var b = new SolidColorBrush(Color.FromArgb(frameA, c.R, c.G, c.B)); b.Freeze(); return b; }
         // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
         res["BgBrush"] = Frame(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         res["PanelBrush"] = Frame(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
-        res["VideoBgBrush"] = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF));
-        res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
+        { var _b = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF)); _b.Freeze(); res["VideoBgBrush"] = _b; }
+        { var _b = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F)); _b.Freeze(); res["TextBrush"] = _b; }
+        { var _b = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73)); _b.Freeze(); res["MutedBrush"] = _b; }
         res["BorderBrush"] = Frame(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
         res["PanelBrush2"] = Frame(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         res["HoverBrush"] = Frame(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
         ThemeIcon.Data = Geometry.Parse(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
-        try { res["AccentBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
+        try { var _ab = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); _ab.Freeze(); res["AccentBrush"] = _ab; }
         catch { /* 颜色无效时保留默认蓝 */ }
         _host.SetColors(((SolidColorBrush)res["VideoBgBrush"]).Color,
             ((SolidColorBrush)res["TextBrush"]).Color,
@@ -1349,10 +1350,11 @@ public partial class MainWindow : Window
         {
             try
             {
-                var img = new BitmapImage(new Uri(_s.BackgroundImage));
-                RootGrid.Background = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
+                var img = new BitmapImage(new Uri(_s.BackgroundImage)); img.Freeze();
+                var ib = new ImageBrush(img) { Stretch = Stretch.UniformToFill }; ib.Freeze();
+                RootGrid.Background = ib;
                 var panel = ((SolidColorBrush)res["PanelBrush"]).Color;
-                res["PanelBrush"] = new SolidColorBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B));
+                { var _pb = new SolidColorBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B)); _pb.Freeze(); res["PanelBrush"] = _pb; }
             }
             catch { RootGrid.Background = null; }
         }
@@ -1951,7 +1953,7 @@ public partial class MainWindow : Window
         img.BeginInit();
         img.CacheOption = BitmapCacheOption.OnLoad;
         img.UriSource = new Uri(file);
-        img.EndInit();
+        img.EndInit(); img.Freeze();
         Clipboard.SetImage(img); // 保存到粘贴板，可以直接粘贴
         Prompt("已复制当前帧");
         try { File.Delete(file); } catch { }
@@ -1974,7 +1976,7 @@ public partial class MainWindow : Window
         {
             for (int i = 0; i < 100 && !(File.Exists(target) && new FileInfo(target).Length > 0); i++)
                 Thread.Sleep(50);
-            Dispatcher.Invoke(() => Prompt(File.Exists(target) ? "已导出当前帧" : "导出失败"));
+            Dispatcher.BeginInvoke(() => Prompt(File.Exists(target) ? "已导出当前帧" : "导出失败"));
         });
     }
 

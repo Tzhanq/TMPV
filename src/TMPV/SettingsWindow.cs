@@ -605,7 +605,7 @@ public sealed class SettingsWindow : Window
                 img.BeginInit();
                 img.CacheOption = BitmapCacheOption.OnLoad;
                 img.StreamSource = new MemoryStream(Convert.FromBase64String(b64));
-                img.EndInit();
+                img.EndInit(); img.Freeze();
                 _aboutIcon = new Image { Source = img, Width = 96, Height = 96,
                     VerticalAlignment = VerticalAlignment.Top };
             }

@@ -108,6 +108,7 @@ internal static class ThemeHelper
                     new System.IO.MemoryStream(Convert.FromBase64String(b64)),
                     BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                 _appIcon = decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+                if (_appIcon is System.Windows.Freezable fr && fr.CanFreeze) fr.Freeze(); // 多窗口共用必须冻结
             }
             catch { /* 图标读不到不阻塞 */ }
             return _appIcon;
