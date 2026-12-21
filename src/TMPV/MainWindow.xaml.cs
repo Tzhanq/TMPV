@@ -2000,10 +2000,14 @@ public partial class MainWindow : Window
         if (freeze)
         {
             if (_freezeCount++ == 0)
+            {
+                _host.SetRedrawFrozen(true); // 视频画面本身也冻结，不闪空白透明
                 SendMessageW(hwnd, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW FALSE
+            }
         }
         else if (_freezeCount > 0 && --_freezeCount == 0)
         {
+            _host.SetRedrawFrozen(false);
             SendMessageW(hwnd, 0x000B, new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW TRUE
             const uint RDW_INVALIDATE = 0x0001, RDW_UPDATENOW = 0x0100;
             RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_UPDATENOW);

@@ -116,6 +116,34 @@ public sealed class MpvHost : HwndHost
         }
     }
 
+    [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    private int _childFreezeCount;
+    /// <summary>冻结视频子窗重绘：边框/列表切换期间窗口尺寸变化会让 mpv
+    /// 子窗先被拉伸/挤压再恢复，画面本身闪一帧空白透明。冻结期间子窗
+    /// 不呈现中间尺寸，解冻只画最终一帧。画面不动、不刷新内容。</summary>
+    public void SetRedrawFrozen(bool freeze)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        if (freeze)
+        {
+            if (_childFreezeCount++ != 0) return;
+            SendMessageW(_hwnd, 0x000B, IntPtr.Zero, IntPtr.Zero);
+            EnumChildWindows(_hwnd, (child, _) =>
+            { SendMessageW(child, 0x000B, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
+        }
+        else if (_childFreezeCount > 0 && --_childFreezeCount == 0)
+        {
+            EnumChildWindows(_hwnd, (child, _) =>
+            {
+                SendMessageW(child, 0x000B, new IntPtr(1), IntPtr.Zero);
+                InvalidateRect(child, IntPtr.Zero, false);
+                return true;
+            }, IntPtr.Zero);
+            SendMessageW(_hwnd, 0x000B, new IntPtr(1), IntPtr.Zero);
+            InvalidateRect(_hwnd, IntPtr.Zero, false);
+        }
+    }
+
     public void SetColors(Color bg, Color text, Color muted, Color accent)
     {
         _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
