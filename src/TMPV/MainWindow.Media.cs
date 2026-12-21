@@ -335,7 +335,7 @@ public partial class MainWindow
         var exitFs = Item("退出全屏", () => { if (_fullscreen) ToggleFullscreen(); }, gesture: "ESC");
         exitFs.IsEnabled = _fullscreen;
         items.Add(exitFs);
-        items.Add(Item("无边框（只展示视频）", EnterBorderless));
+        items.Add(Item("无边框（只展示视频）", ToggleBorderless));
         items.Add(Item("媒体详情", () => OnMediaDetails(this, new RoutedEventArgs()), gesture: ShortcutText("媒体信息")));
         items.Add(Item("设置", () => OnSettings(this, new RoutedEventArgs())));
         items.Add(Item("关于", ShowAbout));
@@ -348,7 +348,6 @@ public partial class MainWindow
     {
         _rotate = ((degrees % 360) + 360) % 360;
         _mpv.SetString("video-rotate", _rotate.ToString());
-        _suppressFitUntil = DateTime.MinValue; // 旋转是明确画面操作，允许适配一次后重新锁死
         _aspectCache = VideoAspect(); UpdateWindowMinSize(); // 旋转后横/竖屏最小尺寸切换
         FitWindowToVideo(); // 旋转后宽高比互换，画面框同步适配
     }

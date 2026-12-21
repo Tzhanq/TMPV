@@ -55,11 +55,15 @@ public partial class MainWindow : Window
         set => _mode = value ? ChromeMode.Borderless : ChromeMode.Normal;
     }
     private bool _edgeOverlays => _fullscreen; // 边缘弹出仅全屏；中键无边框不弹下/右窗口
-    private WindowState _prevState;
-    private Rect _prevBounds;
-    private bool _hasPrevBounds; // 多点中键/全屏不覆盖原始外框，退出必回原样
+    // 全屏与无边框各自独立记录、独立进出，绝不共用旧沉浸入口/旧外框记录：
+    // 共用记录正是连续测试几次后状态串扰、变回老方案样子的根源。
+    private WindowState _fsPrevState;
+    private Rect _fsPrevBounds;
+    private bool _fsPrevTopmost;
+    private bool _hasFsPrev;
+    private WindowState _borderlessPrevState;
+    private bool _borderlessPrevTopmost;
     private int _freezeCount;
-    private bool _prevTopmost;
     private DispatcherTimer? _loadTimer;
     private string? _loadingPath;
     private double? _abA, _abB;
@@ -76,7 +80,6 @@ public partial class MainWindow : Window
     private Rect _borderlessVideoRect; // 永远记录视频播放窗口大小+屏幕位置（不是播放器窗口）
     private Thickness _borderlessChrome; // 记录时播放器边框相对视频窗口的四边占位，退出按记录加回
     private bool _hasBorderlessVideoRect;
-    private DateTime _suppressFitUntil = DateTime.MinValue;
     private bool _isSizing;               // 用户拖动缩放中：周期适配不许插手打架
     private bool _hasSizingStart;
     private RectNative _sizingStart;      // 拖动开始时的窗口矩形（物理像素），缩小绝不反放大
@@ -252,7 +255,7 @@ public partial class MainWindow : Window
             else if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
                 ScheduleRedraw();
             // 用户最大化/还原：视频正常跟随解锁；边框切换引起的最大化变化不解锁
-            if (!_chromeToggle && WindowState != WindowState.Minimized &&
+            if (_mode == ChromeMode.Normal && !_chromeToggle && WindowState != WindowState.Minimized &&
                 _lastWindowState != WindowState.Minimized && _lastWindowState != WindowState)
             { UnpinVideoSize(); _host.SyncAndRedraw(); } // 最大化/还原视频跟随，同步一次
             _lastWindowState = WindowState;
@@ -505,7 +508,6 @@ public partial class MainWindow : Window
 
     private void OnFileLoaded()
     {
-        _suppressFitUntil = DateTime.MinValue; // 新视频才恢复比例适配（播放列表切换期间不重算）
         _thumbShownBucket = -1;
         _loadingPath = null; _loadTimer?.Stop();
         _host.HideEmpty();       // 显示 mpv 子窗口画面
@@ -1437,8 +1439,9 @@ public partial class MainWindow : Window
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
         if (_fullscreen || _borderless) return;
-        _playlistDesired = !_playlistDesired;
-        TogglePlaylistOnce(_playlistDesired); // 立马执行，不排队、不冻结、不等帧
+        // 以实际可见状态为准翻转，desired 与 visible 永不脱节（连续操作残留根源）
+        _playlistDesired = !_playlistVisible;
+        TogglePlaylistOnce(_playlistDesired);
     }
     private void TogglePlaylistOnce(bool show)
     {
@@ -1452,7 +1455,6 @@ public partial class MainWindow : Window
         // 全部在一次布局前完成，只呈现最终一帧；不冻结、不 DwmFlush、
         // 不强制 UpdateLayout。视频列最终宽度与切换前分毫不差，视频
         // 小窗再钉住原尺寸原位置，边框怎么动它都不动。
-        _suppressFitUntil = DateTime.MaxValue; // 不许比例适配插手改视频
         LockVideoRect();
         _chromeToggle = true;
         try
@@ -1501,7 +1503,7 @@ public partial class MainWindow : Window
                 ApplyPlaylistVisibility();
             }
         }
-        finally { _chromeToggle = false; UpdateWindowMinSize(); } // 列表显隐后仍按横/竖屏两套最小规矩
+        finally { _chromeToggle = false; _playlistDesired = _playlistVisible; UpdateWindowMinSize(); }
         // 不 Unpin：视频小窗继续锁死，直到用户拖动/缩放/全屏/新视频
     }
     private void ApplyPlaylistVisibility()
@@ -1708,7 +1710,6 @@ public partial class MainWindow : Window
         {
             _isSizing = true;
             UnpinVideoSize(); // 用户拖动/缩放：视频正常跟随解锁
-            _suppressFitUntil = DateTime.MinValue;
             if (GetWindowRectMain(hwnd, out var cur)) { _sizingStart = cur; _hasSizingStart = true; }
             return IntPtr.Zero;
         }
@@ -1939,101 +1940,116 @@ public partial class MainWindow : Window
         }
     }
 
-    // 沉浸模式统一入口（总）：隐藏各容器、去缩放边、铺到目标矩形一次呈现；
-    // 全屏分=整屏+边缘覆盖容器+置顶，无边框分=当前画面矩形原样
-    private void EnterImmersive(Rect bounds, bool overlays, bool topmost)
+    // 每次模式切换前收干净上一个功能的残留状态：拖动/单击判定/右键菜单/
+    // 画面缩放平移全部清零，下一个功能从干净状态开始，连续挨个测不串扰。
+    // 播放视频与不播放视频（空状态）走同一套，不分两套逻辑。
+    private void ResetTransientState()
     {
-        if (!_hasPrevBounds) // 已在沉浸中重复进入不覆盖原始外框（多点中键变透明/分离根源之一）
-        {
-            _prevState = WindowState;
-            _prevBounds = WindowState == WindowState.Maximized
-                ? RestoreBounds : new Rect(Left, Top, Width, Height);
-            _prevTopmost = Topmost;
-            _hasPrevBounds = true;
-        }
-        if (_fullscreen) UnpinVideoSize(); // 全屏视频正常跟随铺满；无边框保持锁定原尺寸
-        FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
-        SetChromeContainersVisible(false); // 各容器立马消失，只剩视频容器画面
-        if (overlays) SetFullscreenOverlays(true);
-        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
-        ResizeMode = ResizeMode.NoResize;
-        MinWidth = 0; MinHeight = 0; // 仅沉浸期间放开，退出立即恢复横/竖屏最小规矩
-        WindowState = WindowState.Normal;
-        Left = bounds.Left; Top = bounds.Top;
-        Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
-        if (topmost) Topmost = true;
-        UpdateLayout(); FlushRender(); // 最终帧合成完才解冻，不闪空白/透明
-        FreezeRedraw(false);
-        if (_fullscreen) _host.SyncAndRedraw(); // 全屏画面铺满才同步；无边框视频不动不刷新
-        Keyboard.Focus(this);
+        _dragging = false;
+        _suppressNextClickUp = false;
+        _clickTimer?.Stop();
+        _lastLeftUpAt = DateTime.MinValue;
+        _rightMenuOpen = false;
+        _rightSecondPress = false;
+        _mpv.SetDouble("video-zoom", 0);
+        _mpv.SetDouble("video-pan-x", 0);
+        _mpv.SetDouble("video-pan-y", 0);
     }
 
-    private bool _barPopupOpen; // 倍速/音量面板打开时底栏不消失，面板关了再按鼠标位置即时判定
+    private bool _barPopupOpen; // 倍速/音量面板打开时底栏不消失
     private void ShowFullscreenBar()
     {
         if (!_edgeOverlays) return;
         BottomBar.Visibility = Visibility.Visible;
-        if (FullscreenBarPopup.IsOpen) return; // 已贴最下面弹出，鼠标移动不重算不抖
-        var bounds = CurrentMonitorBounds(); // 仅全屏：贴屏幕最下面
-        BottomBar.Width = SafeSize(bounds.Width, 50); // 全屏底栏贴屏宽，不套窗口最小尺寸
+        if (FullscreenBarPopup.IsOpen) return;
+        var bounds = CurrentMonitorBounds();
+        BottomBar.Width = SafeSize(bounds.Width, 50);
         BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
         double barH = Math.Max(24, BottomBar.DesiredSize.Height);
         FullscreenBarPopup.HorizontalOffset = bounds.Left;
         FullscreenBarPopup.VerticalOffset = bounds.Bottom - barH;
-        FullscreenBarPopup.IsOpen = true; // 移到最下面立马弹出
+        FullscreenBarPopup.IsOpen = true;
     }
     private void HideFullscreenBar()
     {
         if (!_edgeOverlays || _barPopupOpen) return;
-        if (FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = false; // 移走立马消失
+        if (FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = false;
     }
 
-    // 沉浸模式统一出口（总）：全屏/无边框共用同一恢复逻辑
-    private void ExitImmersive(bool pinVideo = false)
+    // 全屏独立入口：只记全屏自己的原外框，与无边框记录互不沾边
+    private void EnterFullscreen()
     {
-        // 无边框退出同样只把边框加回来：钉住视频、恢复原外框，不比例适配、
-        // 不刷新视频。fitAfter 旧逻辑已删（退出后改比例=视频被动）。
-        if (pinVideo) // 无边框退出按记录的视频尺寸钉住（放大/拖动后也不牵动）
-            PinVideoSize(_hasBorderlessVideoRect ? _borderlessVideoRect.Width : VideoContainer.ActualWidth,
-                         _hasBorderlessVideoRect ? _borderlessVideoRect.Height : VideoContainer.ActualHeight);
-        if (!_hasPrevBounds || _prevBounds.Width <= 0 || _prevBounds.Height <= 0)
-            _prevBounds = new Rect(Left, Top, SafeSize(Width, EffectiveMinSize().W), SafeSize(Height, EffectiveMinSize().H));
+        if (_fullscreen) return;
+        if (_borderless) ExitBorderless(force: true); // 先收干净无边框，再进全屏
+        ResetTransientState();
+        _fsPrevState = WindowState;
+        _fsPrevBounds = WindowState == WindowState.Maximized
+            ? RestoreBounds : new Rect(Left, Top, Width, Height);
+        _fsPrevTopmost = Topmost;
+        _hasFsPrev = true;
+        _fullscreen = true;
+        UnpinVideoSize(); // 全屏视频跟随铺满
         FreezeRedraw(true);
-        SetFullscreenOverlays(false);
-        SetChromeContainersVisible(true);
-        Topmost = _prevTopmost;
-        ResizeMode = ResizeMode.CanResize;
-        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(8); // 四边四角都可拖
-        UpdateWindowMinSize();
-        Left = _prevBounds.Left; Top = _prevBounds.Top;
-        Width = SafeSize(_prevBounds.Width, EffectiveMinSize().W);
-        Height = SafeSize(_prevBounds.Height, EffectiveMinSize().H);
-        WindowState = _prevState;
-        EnsureTaskbarPresence();
-        UpdateLayout(); // 冻结期间完成最终布局（含顶栏/底栏恢复），解冻不留透明条
-        if (!pinVideo) LockVideoRect(); // 全屏退出后视频小窗重新锁死；无边框全程锁定不放
-        _hasPrevBounds = false;
-        UpdateLayout(); FlushRender();
-        FreezeRedraw(false);
-        if (!pinVideo) _host.SyncAndRedraw(); // 全屏退出画面尺寸变了才同步一次；无边框视频不动
+        try
+        {
+            SetChromeContainersVisible(false);
+            SetFullscreenOverlays(true);
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
+            ResizeMode = ResizeMode.NoResize;
+            MinWidth = 0; MinHeight = 0;
+            WindowState = WindowState.Normal;
+            var bounds = CurrentMonitorBounds();
+            Left = bounds.Left; Top = bounds.Top;
+            Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
+            Topmost = true;
+            UpdateLayout(); FlushRender();
+        }
+        finally { FreezeRedraw(false); }
+        _host.SyncAndRedraw();
+        Keyboard.Focus(this);
+    }
+
+    private void ExitFullscreen()
+    {
+        if (!_fullscreen) return;
+        ResetTransientState();
+        _fullscreen = false;
+        FreezeRedraw(true);
+        try
+        {
+            SetFullscreenOverlays(false);
+            SetChromeContainersVisible(true);
+            Topmost = _fsPrevTopmost;
+            ResizeMode = ResizeMode.CanResize;
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome != null) chrome.ResizeBorderThickness = new Thickness(8);
+            UpdateWindowMinSize();
+            if (_hasFsPrev && _fsPrevBounds.Width > 0 && _fsPrevBounds.Height > 0)
+            {
+                Left = _fsPrevBounds.Left; Top = _fsPrevBounds.Top;
+                Width = SafeSize(_fsPrevBounds.Width, EffectiveMinSize().W);
+                Height = SafeSize(_fsPrevBounds.Height, EffectiveMinSize().H);
+            }
+            WindowState = _fsPrevState;
+            EnsureTaskbarPresence();
+            UpdateLayout();
+            LockVideoRect();
+            UpdateLayout(); FlushRender();
+        }
+        finally { FreezeRedraw(false); }
+        _hasFsPrev = false; // 记录用完即清，不留残留给下一个功能
+        _host.SyncAndRedraw();
+        Keyboard.Focus(this);
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
-    private bool ToggleDebounced()
-    {
-        if ((DateTime.Now - _lastToggleAt).TotalMilliseconds < 600) return true;
-        _lastToggleAt = DateTime.Now;
-        return false;
-    }
     private void ToggleFullscreen()
     {
-        if (ToggleDebounced()) return;
-        if (_borderless) { ExitBorderless(force: true); return; }
-        _fullscreen = !_fullscreen;
-        if (_fullscreen) EnterImmersive(CurrentMonitorBounds(), overlays: true, topmost: true);
-        else ExitImmersive();
+        // 无共享防抖：连续挨个测（无边框→全屏、全屏→无边框）立马生效，
+        // 同一消息多路到达已在鼠标层 50ms 去重，不需要再堵 600ms。
+        if (_fullscreen) ExitFullscreen();
+        else EnterFullscreen();
     }
 
     // 无边框（中键单击）：不是全屏。窗口不放大不缩小画面——外框收缩到当前视频画面
@@ -2091,12 +2107,20 @@ public partial class MainWindow : Window
         return new Rect(picLeft, picTop, picW, picH);
     }
 
+    private void ToggleBorderless()
+    {
+        if (_borderless) ExitBorderless();
+        else EnterBorderless();
+    }
+
+    // 无边框新逻辑（唯一逻辑，老沉浸入口已彻底删除）：
+    // 1) 永远记录视频播放窗口大小+屏幕位置（不是播放器窗口）；
+    // 2) 先检测播放列表，没隐藏先隐藏；3) 隐藏上下边框只剩视频。
     private void EnterBorderless()
     {
-        if (_borderless || ToggleDebounced()) return;
-        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); }
-        // 第一步永远先记录视频播放窗口大小+屏幕位置（不是播放器窗口），
-        // 边框占位也按这一刻记录，退出/Home 都按这份记录还原。
+        if (_borderless) return;
+        if (_fullscreen) ExitFullscreen(); // 先收干净全屏，再按新逻辑进无边框
+        ResetTransientState();
         _borderlessVideoRect = RecordVideoRect();
         _hasBorderlessVideoRect = true;
         double playerW = WindowState == WindowState.Maximized ? ActualWidth : Width;
@@ -2107,47 +2131,72 @@ public partial class MainWindow : Window
             Math.Max(0, Left + playerW - _borderlessVideoRect.Right),
             Math.Max(0, Top + playerH - _borderlessVideoRect.Bottom));
         _borderlessPlaylistWasVisible = _playlistVisible;
-        _prevState = WindowState;
-        _prevBounds = WindowState == WindowState.Maximized
-            ? RestoreBounds : new Rect(Left, Top, Width, Height);
-        _prevTopmost = Topmost;
-        _hasPrevBounds = true;
-        // 隐藏播放列表+上下边框全程冻结重绘，只呈现最终一帧，不抽搐：
-        // 先检测播放列表，没隐藏先关；只剩上/下边框再隐藏，只剩视频。
+        _borderlessPrevState = WindowState;
+        _borderlessPrevTopmost = Topmost;
         FreezeRedraw(true);
         try
         {
             if (_playlistVisible)
             {
-                _playlistDesired = false;
-                TogglePlaylistOnce(false); // 只收右边框，视频钉住原样
+                TogglePlaylistOnce(false); // 先隐藏播放列表，视频钉住原样
                 _playlistWasMaximized = false;
                 _playlistWidthBeforeHide = double.NaN;
             }
             _borderless = true;
-            UnpinVideoSize(); // 视频窗口本身就是窗口，缩放/拖动时画面跟随窗口
-            // 鼠标往下/往右不弹出任何窗口（边缘弹出只保留全屏）
-            EnterImmersive(_borderlessVideoRect, overlays: false, topmost: false);
+            UnpinVideoSize(); // 视频窗口本身就是窗口，缩放/拖动画面跟随
+            SetChromeContainersVisible(false); // 隐藏上下边框，只剩视频
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
+            ResizeMode = ResizeMode.NoResize;
+            MinWidth = 0; MinHeight = 0;
+            WindowState = WindowState.Normal;
+            Left = _borderlessVideoRect.Left; Top = _borderlessVideoRect.Top;
+            Width = SafeSize(_borderlessVideoRect.Width, 50);
+            Height = SafeSize(_borderlessVideoRect.Height, 50);
+            UpdateLayout(); FlushRender(); // 只呈现最终一帧，不抽搐
         }
         finally { FreezeRedraw(false); }
+        Keyboard.Focus(this);
     }
 
     private void ExitBorderless(bool force = false)
     {
-        if (!_borderless || (!force && ToggleDebounced())) return;
+        if (!_borderless) return;
+        ResetTransientState();
         _borderless = false;
-        _playlistVisible = _borderlessPlaylistWasVisible; // 列表按中键前状态恢复
+        _playlistVisible = _borderlessPlaylistWasVisible;
         _playlistDesired = _playlistVisible;
         _playlistWasMaximized = false;
         _playlistWidthBeforeHide = double.NaN;
-        if (_hasBorderlessVideoRect && _prevState != WindowState.Maximized)
-            // 按记录的视频位置大小+边框占位加回边框（拖动/放大后也回记录处）
-            _prevBounds = new Rect(
-                _borderlessVideoRect.Left - _borderlessChrome.Left,
-                _borderlessVideoRect.Top - _borderlessChrome.Top,
-                _borderlessVideoRect.Width + _borderlessChrome.Left + _borderlessChrome.Right,
-                _borderlessVideoRect.Height + _borderlessChrome.Top + _borderlessChrome.Bottom);
-        ExitImmersive(pinVideo: true); // 只加回边框，视频不动不刷新不改比例
+        FreezeRedraw(true);
+        try
+        {
+            SetChromeContainersVisible(true); // 边框/列表按记录加回
+            Topmost = _borderlessPrevTopmost;
+            ResizeMode = ResizeMode.CanResize;
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome != null) chrome.ResizeBorderThickness = new Thickness(8);
+            UpdateWindowMinSize();
+            if (_hasBorderlessVideoRect)
+            {
+                // 按记录的视频位置大小+边框占位加回（拖动/放大后也回记录处）
+                PinVideoSize(_borderlessVideoRect.Width, _borderlessVideoRect.Height);
+                Left = _borderlessVideoRect.Left - _borderlessChrome.Left;
+                Top = _borderlessVideoRect.Top - _borderlessChrome.Top;
+                Width = SafeSize(_borderlessVideoRect.Width + _borderlessChrome.Left + _borderlessChrome.Right,
+                    EffectiveMinSize().W);
+                Height = SafeSize(_borderlessVideoRect.Height + _borderlessChrome.Top + _borderlessChrome.Bottom,
+                    EffectiveMinSize().H);
+            }
+            WindowState = _borderlessPrevState;
+            EnsureTaskbarPresence();
+            UpdateLayout(); FlushRender();
+        }
+        finally { FreezeRedraw(false); }
+        _hasBorderlessVideoRect = false; // 记录用完即清，下次重新记录，不串扰
+        _borderlessVideoRect = Rect.Empty;
+        _borderlessChrome = new Thickness(0);
+        Keyboard.Focus(this);
     }
 
     // 无边框 Ctrl+滚轮：缩放视频窗口本身（该多大就多大，无边框遮挡），
@@ -2246,7 +2295,6 @@ public partial class MainWindow : Window
         if (!_s.FitWindowToVideo || _fullscreen || _borderless || _isSizing ||
             WindowState != WindowState.Normal || _currentIndex < 0)
         { if (!_fullscreen && !_borderless) LockVideoRect(); return true; }
-        if (DateTime.Now < _suppressFitUntil) return true; // 已切换边框：锁死，不再适配牵动视频
         double aspect = VideoAspect(); // 实际宽高比通用计算，不写死任何比例
         if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return false;
         _aspectCache = aspect; // 先定横/竖屏，适配尺寸按对应最小规矩钳制
@@ -2286,7 +2334,6 @@ public partial class MainWindow : Window
 
     private DateTime _lastLeftUpAt = DateTime.MinValue;
     private DateTime _lastDoubleAt = DateTime.MinValue;   // 一次双击只处理一次
-    private DateTime _lastToggleAt = DateTime.MinValue;   // 全屏/无边框切换防抖
     private Point _lastLeftUpPos;
     private int _lastMouseMsg; private long _lastMouseW, _lastMouseL; private DateTime _lastMouseAt;
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
@@ -2384,7 +2431,9 @@ public partial class MainWindow : Window
                     Keyboard.Focus(this); // 键盘焦点回主窗口，Tab/快捷键才生效
                     if (_host.ShowEmpty)
                     {
-                        if (_host.IsInAddButton(x, y)) OnAddFiles(this, new RoutedEventArgs());
+                        bool wasDragging = _dragging; _dragging = false;
+                        if (!wasDragging && !_borderless && _host.IsInAddButton(x, y))
+                            OnAddFiles(this, new RoutedEventArgs());
                         break;
                     }
                     if (_suppressNextClickUp) { _suppressNextClickUp = false; break; }
@@ -2488,7 +2537,7 @@ public partial class MainWindow : Window
         {
             case "暂停/播放": TogglePause(); break;
             case "全屏播放": ToggleFullscreen(); break;
-            case "无边框（只展示视频）": if (_borderless) ExitBorderless(); else EnterBorderless(); break;
+            case "无边框（只展示视频）": ToggleBorderless(); break;
             case "静音": ToggleMute(); break;
             case "上一个视频": PlayIndex(_currentIndex - 1); break;
             case "下一个视频": PlayIndex(_currentIndex + 1); break;
