@@ -72,6 +72,7 @@
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
+        <ColumnDefinition x:Name="DividerColumn" Width="1"/>
         <ColumnDefinition x:Name="PlaylistColumn" Width="230"/>
       </Grid.ColumnDefinitions>
 
@@ -87,7 +88,8 @@
         </Grid>
 
         <!-- 底部：进度一行 + 按钮一行，只在视频下方 -->
-        <Border x:Name="BottomBar" Grid.Row="1" Background="{DynamicResource PanelBrush}" Padding="12,8,12,10"><StackPanel>
+        <Border x:Name="BottomBar" Grid.Row="1" Background="{DynamicResource PanelBrush}" Padding="12,8,12,10"
+                SizeChanged="OnBottomBarSizeChanged"><StackPanel>
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
@@ -102,7 +104,16 @@
             <Button x:Name="BtnDuration" Grid.Column="2" Content="00:00"
                     ToolTip="总时长 / 剩余时间" Click="OnDurationToggle"/>
           </Grid>
-          <WrapPanel Margin="0,6,0,0">
+          <!-- 按钮往两边放：左组靠左，右组靠右、右端对齐播放列表分界线；窄时右组换到第二行仍靠右 -->
+          <Grid x:Name="ToolbarGrid" Margin="0,6,0,0">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel x:Name="ToolbarLeft" Grid.Row="0" Grid.Column="0"
+                        Orientation="Horizontal" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
               <Button x:Name="BtnPrev" ToolTip="上一个视频 [" Click="OnPrev">
                 <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -123,11 +134,14 @@
               <Button x:Name="BtnFrameStep" ToolTip="下一帧 ." Click="OnFrameStep" Content="+1f"/>
             </StackPanel>
             <Button x:Name="BtnAb" ToolTip="AB 点循环 L" Click="OnAbLoop" Content="A-B" Margin="0,0,18,0"/>
-            <Button x:Name="BtnPlayMode" ToolTip="播放模式：列表循环 R" Click="OnPlayMode" Margin="0,0,18,0">
+            <Button x:Name="BtnPlayMode" ToolTip="播放模式：列表循环 R" Click="OnPlayMode">
               <Path x:Name="PlayModeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                     StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                     Data="M20,12 A8,8 0 1 1 18,6 M18,2 L18,7 L13,7"/>
             </Button>
+            </StackPanel>
+            <StackPanel x:Name="ToolbarRight" Grid.Row="0" Grid.Column="2"
+                        Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="BtnSubtitle" ToolTip="字幕 S" Click="OnSubtitleMenu" Margin="0,0,14,0">
               <StackPanel Orientation="Horizontal">
                 <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -159,7 +173,8 @@
               <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                     StrokeThickness="1.8" Data="M4,9 L4,4 L9,4 M20,9 L20,4 L15,4 M4,15 L4,20 L9,20 M20,15 L20,20 L15,20"/>
             </Button>
-          </WrapPanel>
+            </StackPanel>
+          </Grid>
         </StackPanel></Border>
         <!-- 进度悬停预览：贴合内容的小框，位于进度条上方，不遮挡进度与按钮 -->
         <Popup x:Name="ThumbPopup" PlacementTarget="{Binding ElementName=Progress}"
@@ -174,8 +189,12 @@
         </Popup>
       </Grid>
 
+      <!-- 竖分界线：顶栏下到窗口底部，视频区与播放列表明确分界 -->
+      <Border x:Name="PlaylistDivider" Grid.Column="1"
+              Background="{DynamicResource BorderBrush}"/>
+
       <!-- 播放列表 -->
-      <Grid x:Name="PlaylistPanel" Grid.Column="1" Background="{DynamicResource PanelBrush}">
+      <Grid x:Name="PlaylistPanel" Grid.Column="2" Background="{DynamicResource PanelBrush}">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
