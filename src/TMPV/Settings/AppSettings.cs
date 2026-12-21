@@ -102,12 +102,20 @@ public sealed class AppSettings
                         s.SettingsVersion = 2;
                         s.Save();
                     }
+                    if (s.SettingsVersion < 3)
+                    {
+                        // 左双击=全屏、右键双击=无边框，严格区分；旧保存若右键也是全屏则纠正
+                        if (s.MouseRightDouble == "全屏播放" && s.MouseLeftDouble == "全屏播放")
+                            s.MouseRightDouble = "无边框（只展示视频）";
+                        s.SettingsVersion = 3;
+                        s.Save();
+                    }
                     return s;
                 }
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings { SettingsVersion = 2 };
+        return new AppSettings { SettingsVersion = 3 };
     }
 
     public void Save()
