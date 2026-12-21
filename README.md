@@ -23,8 +23,8 @@ TMPV 基于 MPV 播放内核，不大改内核，只添加真正需要的功能�
 
 ## 第一版未完成 / 待 Windows 实测（诚实清单）
 
-- **进度条悬停预览缩略图**：未实现（当前只有悬停时间/AB 区间提示）。计划首次悬停生成并缓存，避免拖慢播放。
-- **libmpv-2.dll 未随仓库打包**：构建产物需要把 `libmpv-2.dll` 放到 `TMPV.exe` 同一目录才能播放；缺失时程序会明确提示，不会假装能播。后续计划在 CI 里自动下载打包。
+- **进度条悬停预览缩略图**：已实现（第二个 libmpv 实例后台生成、按时长 100 档缓存、防抖 120ms，不碰主播放实例）；生成失败时只显示时间。需 Windows 实测生成速度与 vo=null 截图可用性。
+- **libmpv-2.dll 自动打包**：构建/publish 时由 csproj 自动从 SourceForge 下载固定版本 dev 构建并复制到输出目录（附 THIRD-PARTY-NOTICES.md 许可证说明）；下载失败构建直接报错，不产出不能播放的包。
 - **Windows 实机未验证**：本机为 Linux，无法构建/运行 Windows WPF 程序；代码经语法与文件完整性检查，实际编译由 GitHub Actions（windows-latest）完成，运行效果（视频区鼠标消息、右键时序、长按手感、硬解显示）需在 Windows 上实测后修正。
 - 整体等比缩放、窄窗口按钮两行、播放列表时长预读、背景皮肤半透明细节为第一版近似实现，待实测打磨。
 - 文件关联只能打开 Windows「默认应用」页面，最后一步必须用户自己确认（系统规则，无法绕过）。
@@ -39,7 +39,7 @@ dotnet build src/TMPV/TMPV.csproj -c Release
 dotnet publish src/TMPV/TMPV.csproj -c Release -r win-x64 --self-contained false -o publish
 ```
 
-把 `libmpv-2.dll`（mpv 官方 dev 构建）放到 `publish/` 与 `TMPV.exe` 同目录后运行。
+构建时自动下载 `libmpv-2.dll`（SourceForge mpv-player-windows dev 构建，固定版本见 csproj）并复制到输出/publish 目录，无需手动放置；需 7-Zip 解压（GitHub windows-latest 已预装）。
 GitHub Actions 已配置：push 到 `main` 自动在 windows-latest 构建并上传 `TMPV-win-x64` 产物。
 
 ## 图标
