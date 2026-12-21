@@ -178,7 +178,7 @@
         </StackPanel></Border>
         <!-- 进度悬停预览：贴合内容的小框，位于进度条上方，不遮挡进度与按钮 -->
         <Popup x:Name="ThumbPopup" PlacementTarget="{Binding ElementName=Progress}"
-               Placement="Top" AllowsTransparency="True" StaysOpen="True" IsHitTestVisible="False">
+               Placement="Custom" AllowsTransparency="True" StaysOpen="True" IsHitTestVisible="False">
           <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
                   BorderThickness="1" CornerRadius="{DynamicResource CornerRadius}" Padding="4">
             <StackPanel>
