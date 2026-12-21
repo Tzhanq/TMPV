@@ -204,6 +204,8 @@ internal static class L
         ["最小化遮挡画面"] = "Cover Video After Minimize",
         ["注：最小化遮挡画面开启时，最小化再打开先显示主题色遮挡画面，点播放恢复视频；关闭时直接显示视频。"] = "Note: With Cover Video After Minimize on, restoring from minimize shows a theme-color cover first; press play to show the video. Off shows the video directly.",
         ["GitHub 仓库"] = "GitHub Repository",
+        ["边框透明度"] = "Frame Opacity",
+        ["注：边框透明度只影响顶栏、底栏、播放列表等外框，视频画面不受影响。"] = "Note: Frame opacity only affects the top bar, bottom bar and playlist frame; the video picture is unaffected.",
         ["系统"] = "System",
         ["设为默认播放器"] = "Set as Default Player",
         ["文件关联"] = "File Association",
