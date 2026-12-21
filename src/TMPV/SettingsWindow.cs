@@ -64,7 +64,7 @@ public sealed class SettingsWindow : Window
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12) };
-        var restore = _restoreBtn = new Button { Content = L.T("恢复默认"), Padding = new Thickness(14, 6, 14, 6) };
+        var restore = _restoreBtn = Visible(new Button { Content = L.T("恢复默认"), Padding = new Thickness(14, 6, 14, 6) });
         restore.Click += (_, _) =>
         {
             var keepRecent = _s.RecentFiles; var keepResume = _s.ResumePositions;
@@ -75,7 +75,7 @@ public sealed class SettingsWindow : Window
             _s.Save(); L.Set(_s.Language); _main.ApplyTheme(); _main.ApplyLanguage(); RefreshChrome();
             ShowPage(_page);
         };
-        var cancel = _cancelBtn = new Button { Content = L.T("取消"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
+        var cancel = _cancelBtn = Visible(new Button { Content = L.T("取消"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) });
         cancel.Click += (_, _) =>
         {
             // 取消 = 还原打开设置前的全部设置
@@ -99,6 +99,13 @@ public sealed class SettingsWindow : Window
         ShowPage("外观");
     }
 
+    /// <summary>文字按钮常态边框+底色，一眼看出可点击。</summary>
+    private static Button Visible(Button b)
+    {
+        b.Style = (Style)Application.Current.FindResource("VisibleButton");
+        return b;
+    }
+
     private void ShowPage(string page)
     {
         _page = page;
@@ -106,7 +113,9 @@ public sealed class SettingsWindow : Window
         {
             bool selected = (string)b.Tag == page;
             if (selected) b.SetResourceReference(Button.BackgroundProperty, "HoverBrush");
-            else b.Background = Brushes.Transparent;
+            else b.SetResourceReference(Button.BackgroundProperty, "PanelBrush2");
+            b.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
+            b.BorderThickness = new Thickness(1);
             b.SetResourceReference(Button.ForegroundProperty, selected ? "AccentBrush" : "TextBrush");
         }
         _content.Children.Clear();
@@ -240,10 +249,24 @@ public sealed class SettingsWindow : Window
         };
         colors.Children.Add(custom);
         Row("主题颜色", colors);
+        var opacityRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var opacitySlider = new Slider { Minimum = 20, Maximum = 100, Width = 180,
+            Value = Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 100, VerticalAlignment = VerticalAlignment.Center };
+        var opacityText = new TextBlock { Text = $"{opacitySlider.Value:0}%", Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center, Width = 44 };
+        opacitySlider.ValueChanged += (_, _) =>
+        {
+            _s.FrameOpacity = opacitySlider.Value / 100.0;
+            opacityText.Text = $"{opacitySlider.Value:0}%";
+            _s.Save(); _main.ApplyTheme(); // 实时生效
+        };
+        opacityRow.Children.Add(opacitySlider); opacityRow.Children.Add(opacityText);
+        Row("边框透明度", opacityRow);
+        Note("注：边框透明度只影响顶栏、底栏、播放列表等外框，视频画面不受影响。");
 
         Group("背景图片（皮肤）");
         var bgRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var pick = new Button { Content = L.T("选择图片"), Margin = new Thickness(0, 0, 8, 0) };
+        var pick = Visible(new Button { Content = L.T("选择图片"), Margin = new Thickness(0, 0, 8, 0) });
         pick.Click += (_, _) =>
         {
             var dlg = new OpenFileDialog { Filter = L.T("图片|*.jpg;*.jpeg;*.png;*.bmp;*.webp") };
@@ -252,7 +275,7 @@ public sealed class SettingsWindow : Window
                 _s.BackgroundImage = dlg.FileName; _s.Save(); _main.ApplyTheme();
             }
         };
-        var clear = new Button { Content = L.T("清除背景") };
+        var clear = Visible(new Button { Content = L.T("清除背景") });
         clear.Click += (_, _) => { _s.BackgroundImage = ""; _s.Save(); _main.ApplyTheme(); };
         bgRow.Children.Add(pick); bgRow.Children.Add(clear);
         Row("背景图片", bgRow);
@@ -360,7 +383,7 @@ public sealed class SettingsWindow : Window
         Note("注：最小化遮挡画面开启时，最小化再打开先显示主题色遮挡画面，点播放恢复视频；关闭时直接显示视频。");
 
         Group("系统");
-        var assoc = new Button { Content = L.T("设为默认播放器"), HorizontalAlignment = HorizontalAlignment.Left };
+        var assoc = Visible(new Button { Content = L.T("设为默认播放器"), HorizontalAlignment = HorizontalAlignment.Left });
         assoc.Click += (_, _) =>
         {
             RegisterFileAssociation();
@@ -396,7 +419,7 @@ public sealed class SettingsWindow : Window
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
                 bool singleKey = !binding.Contains('+');
                 var chip = new Button { Content = display, FontSize = 11,
-                    Width = singleKey ? 46 : double.NaN, MinWidth = 46, // 单键框全部同宽
+                    Width = singleKey ? 64 : double.NaN, MinWidth = 64, // 单键框全部同宽且放得下 Space/Left/Right 不截断
                     HorizontalContentAlignment = HorizontalAlignment.Center, // 字在框里居中
                     VerticalContentAlignment = VerticalAlignment.Center,
                     Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1),
@@ -405,9 +428,9 @@ public sealed class SettingsWindow : Window
                 else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
                 item.Children.Add(chip);
-                var del = new Button { Content = "✕", FontSize = 11,
+                var del = Visible(new Button { Content = "✕", FontSize = 11,
                     Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(4, 3, 4, 3),
-                    ToolTip = L.T("删除此绑定") };
+                    ToolTip = L.T("删除此绑定") });
                 del.Click += (_, _) =>
                 {
                     _s.Shortcuts[action].Remove(captured);
@@ -415,7 +438,7 @@ public sealed class SettingsWindow : Window
                 };
                 item.Children.Add(del);
             }
-            var add = new Button { Content = L.T("+添加"), FontSize = 11 };
+            var add = Visible(new Button { Content = L.T("+添加"), FontSize = 11, Padding = new Thickness(8, 3, 8, 3) });
             add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
             item.Children.Add(add);
@@ -483,7 +506,7 @@ public sealed class SettingsWindow : Window
             _s.ExportFolder = AppSettings.NormalizeExportFolder(box.Text);
             box.Text = _s.EffectiveExportFolder; _s.Save();
         };
-        var pick = new Button { Content = L.T("选择文件夹"), Margin = new Thickness(8, 0, 0, 0) };
+        var pick = Visible(new Button { Content = L.T("选择文件夹"), Margin = new Thickness(8, 0, 0, 0) });
         pick.Click += (_, _) =>
         {
             var dlg = new OpenFolderDialog();
