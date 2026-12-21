@@ -16,10 +16,11 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, ex) =>
         {
-            Dialogs.Show(null, "TMPV", "TMPV 出错：" + ex.Exception.Message);
+            Dialogs.Show(null, "TMPV", L.Prompt("TMPV 出错：" + ex.Exception.Message));
             ex.Handled = true;
         };
         Settings = AppSettings.Load();
+        L.Set(Settings.Language);
         var win = new MainWindow();
         win.Show();
         if (e.Args.Length > 0) win.OpenPaths(e.Args);
@@ -123,13 +124,13 @@ internal static class Dialogs
         bool result = false;
         if (!okOnly)
         {
-            var cancel = new Button { Content = "取消", Padding = new Thickness(16, 6, 16, 6) };
+            var cancel = new Button { Content = L.T("取消"), Padding = new Thickness(16, 6, 16, 6) };
             cancel.Click += (_, _) => win.Close();
             buttons.Children.Add(cancel);
         }
         var ok = new Button
         {
-            Content = "确定", Padding = new Thickness(16, 6, 16, 6),
+            Content = L.T("确定"), Padding = new Thickness(16, 6, 16, 6),
             Margin = new Thickness(8, 0, 0, 0), Foreground = Brushes.White,
         };
         ok.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
