@@ -10,6 +10,11 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        DispatcherUnhandledException += (_, ex) =>
+        {
+            MessageBox.Show("TMPV 出错：" + ex.Exception.Message, "TMPV");
+            ex.Handled = true;
+        };
         Settings = AppSettings.Load();
         var win = new MainWindow();
         win.Show();
