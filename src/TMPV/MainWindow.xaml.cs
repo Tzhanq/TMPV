@@ -425,7 +425,7 @@ public partial class MainWindow : Window
         }
         FitWindowToVideo(); // 画面框跟随视频比例，无多余黑边（设置可关）
         // FileLoaded 时 dwidth 可能还没就绪，延迟再适配两次，确保真正生效
-        foreach (int ms in new[] { 350, 900 })
+        foreach (int ms in new[] { 350, 900, 1800 })
         {
             var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
             t.Tick += (_, _) => { t.Stop(); FitWindowToVideo(); };
@@ -530,7 +530,7 @@ public partial class MainWindow : Window
             if (want > 0)
             {
                 double have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.02) FitWindowToVideo(anchorTopLeft: true); // 2% 迟滞，防布局抖动反复缩放窗口
+                if (Math.Abs(want - have) / want > 0.005) FitWindowToVideo(anchorTopLeft: true); // 0.5% 迟滞，防布局抖动反复缩放窗口又不残留可见黑边
             }
         }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
@@ -709,17 +709,28 @@ public partial class MainWindow : Window
         return border;
     }
 
+    private Popup? _speedPopup;
+    private Popup? _volumePopup;
+    private DateTime _speedPopupClosedAt = DateTime.MinValue;
+    private DateTime _volumePopupClosedAt = DateTime.MinValue;
+
     private void OnSpeedPanel(object sender, RoutedEventArgs e)
     {
+        // StaysOpen=false 时点按钮本身会先关弹窗再触发 Click 重开=抽搐/不灵敏；
+        // 已打开就只关不重开，刚关的 250ms 内不重开，一次点击一个动作
+        if (_speedPopup?.IsOpen == true) { _speedPopup.IsOpen = false; return; }
+        if ((DateTime.Now - _speedPopupClosedAt).TotalMilliseconds < 250) return;
         var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
-        grid.Children.Add(SpeedColumn("常规倍速", new[] { 0.5, 1.0, 1.25, 1.5, 2.0 }, _s.RegularSpeed,
+        grid.Children.Add(SpeedColumn("常规倍速", new[] { 0.5, 1.0, 1.5, 2.0, 3.0 }, _s.RegularSpeed,
             v => { _s.RegularSpeed = v; _mpv.SetDouble("speed", v); BtnSpeed.Content = $"{v:0.00}×"; _s.Save(); popup.IsOpen = false; }, 0));
         grid.Children.Add(SpeedColumn("长按倍速", new[] { 1.5, 2.0, 2.5, 3.0, 4.0 }, _s.LongPressSpeed,
             v => { _s.LongPressSpeed = v; _s.Save(); popup.IsOpen = false; }, 1));
         popup.Child = ThemedPopupBorder(grid);
+        popup.Closed += (_, _) => _speedPopupClosedAt = DateTime.Now;
+        _speedPopup = popup;
         popup.IsOpen = true;
     }
 
@@ -753,11 +764,11 @@ public partial class MainWindow : Window
         return panel;
     }
 
-    // 滚轮放在倍速图标上：按倍速框档位相邻增减（0.50/1.00/1.25/1.50/2.00），不从 1 一点点加
+    // 滚轮放在倍速图标上：按倍速框档位相邻增减（0.50/1.00/1.50/2.00/3.00），不从 1 一点点加
     private void OnSpeedWheel(object sender, MouseWheelEventArgs e)
     {
         e.Handled = true;
-        double[] steps = { 0.5, 1.0, 1.25, 1.5, 2.0 };
+        double[] steps = { 0.5, 1.0, 1.5, 2.0, 3.0 };
         double cur = _s.RegularSpeed;
         double next = e.Delta > 0
             ? steps.FirstOrDefault(v => v > cur + 0.001, steps[^1])
@@ -777,6 +788,8 @@ public partial class MainWindow : Window
 
     private void OnVolumePanel(object sender, RoutedEventArgs e)
     {
+        if (_volumePopup?.IsOpen == true) { _volumePopup.IsOpen = false; return; }
+        if ((DateTime.Now - _volumePopupClosedAt).TotalMilliseconds < 250) return;
         var popup = new Popup { PlacementTarget = BtnVolume, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
         var number = new TextBlock { Text = ((int)_mpv.GetDouble("volume")).ToString(),
             FontSize = 15, FontWeight = FontWeights.Bold,
@@ -817,6 +830,8 @@ public partial class MainWindow : Window
         };
         panel.Children.Add(speakerBtn);
         popup.Child = ThemedPopupBorder(panel);
+        popup.Closed += (_, _) => _volumePopupClosedAt = DateTime.Now;
+        _volumePopup = popup;
         popup.IsOpen = true;
     }
 
@@ -990,7 +1005,7 @@ public partial class MainWindow : Window
         // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
         res["BgBrush"] = Frame(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         res["PanelBrush"] = Frame(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
-        res["VideoBgBrush"] = FrozenBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF));
+        res["VideoBgBrush"] = FrozenBrush(Colors.Black); // 无画面区永远纯黑，白天主题也不许白溢出
         res["TextBrush"] = FrozenBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
         res["MutedBrush"] = FrozenBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
         res["BorderBrush"] = Frame(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
@@ -1054,7 +1069,7 @@ public partial class MainWindow : Window
     {
         // 稳定第一：切换播放列表时窗口宽度同步增减列表宽，视频画面尺寸不变；
         // 否则画面比例被打乱，周期比例适配会连环收缩窗口到极窄。切换后短暂禁止适配。
-        _suppressFitUntil = DateTime.Now.AddSeconds(2);
+        _suppressFitUntil = DateTime.Now.AddMilliseconds(350);
         bool show = !_playlistVisible;
         if (!_fullscreen && !_borderless && WindowState == WindowState.Normal)
         {
@@ -1069,7 +1084,7 @@ public partial class MainWindow : Window
         ApplyPlaylistVisibility();
         ScheduleRedraw();
         // 抑制期后按视频比例再适配一次：钳制/换行造成的偏差不残留黑边
-        var fitTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.1) };
+        var fitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         fitTimer.Tick += (_, _) => { fitTimer.Stop(); FitWindowToVideo(); };
         fitTimer.Start();
     }
@@ -1186,14 +1201,22 @@ public partial class MainWindow : Window
     /// <summary>当前视频显示宽高比（含旋转互换）；取不到返回 0。</summary>
     private double VideoAspect()
     {
-        double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
-        if (dw <= 0 || dh <= 0)
+        // MOV 等带旋转/SAR 元数据：优先用 mpv 算好的显示宽高比，
+        // 编码宽高会算错比例留黑/白溢出区
+        double aspect = _mpv.GetDouble("video-out-params/aspect");
+        if (aspect <= 0) aspect = _mpv.GetDouble("video-params/aspect");
+        if (aspect <= 0)
         {
-            dw = _mpv.GetDouble("video-params/w"); dh = _mpv.GetDouble("video-params/h");
+            double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
+            if (dw <= 0 || dh <= 0)
+            {
+                dw = _mpv.GetDouble("video-params/w"); dh = _mpv.GetDouble("video-params/h");
+            }
+            if (dw <= 0 || dh <= 0) return 0;
+            aspect = dw / dh;
         }
-        if (dw <= 0 || dh <= 0) return 0;
-        if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
-        return dw / dh;
+        if (_rotate is 90 or 270) aspect = 1.0 / aspect;
+        return aspect;
     }
 
     /// <summary>
