@@ -84,9 +84,18 @@ public sealed class MpvHost : HwndHost
     /// <summary>视频中间同步透明：只给视频宿主子窗加分层 alpha，
     /// 主窗文字/图标在父窗表面，透明度绝对不变。100% 时移除分层样式
     /// 恢复完全不透明（画面/流畅优先，默认不走分层路径）。</summary>
+    private double _opacity = 1;
     public void SetOpacity(double opacity)
     {
+        _opacity = opacity;
+        ApplyOpacity();
+    }
+    private void ApplyOpacity()
+    {
         if (_hwnd == IntPtr.Zero) return;
+        // 空状态/遮挡提示文字在宿主内：文字透明度绝对不改变，此时不分层；
+        // 播放画面时才同步整体透明。状态切换时重新判定。
+        double opacity = (ShowEmpty || ShowCover) ? 1 : _opacity;
         const int GWL_EXSTYLE = -20;
         const long WS_EX_LAYERED = 0x00080000;
         long ex = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
@@ -133,6 +142,7 @@ public sealed class MpvHost : HwndHost
     public void SetCover(bool cover)
     {
         ShowCover = cover;
+        ApplyOpacity();
         if (cover) { HideMpvChild(); if (_hwnd != IntPtr.Zero) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); } }
         else if (!ShowEmpty)
         {
@@ -185,6 +195,7 @@ public sealed class MpvHost : HwndHost
     public void SetEmpty(string title, string sub)
     {
         _emptyTitle = title; _emptySub = sub; ShowEmpty = true; ShowCover = false;
+        ApplyOpacity();
         HideMpvChild();
         if (_hwnd != IntPtr.Zero) InvalidateRect(_hwnd, IntPtr.Zero, true);
     }
@@ -192,6 +203,7 @@ public sealed class MpvHost : HwndHost
     public void HideEmpty()
     {
         ShowEmpty = false; ShowCover = false;
+        ApplyOpacity();
         AttachToMpvChild();
         SyncAndRedraw(); // 显示全部直接子窗+对齐；不擦除宿主背景，避免先白后画闪一下
         ForceRedraw();

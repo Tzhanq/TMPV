@@ -54,6 +54,7 @@ public partial class MainWindow : Window
         get => _mode == ChromeMode.Borderless;
         set => _mode = value ? ChromeMode.Borderless : ChromeMode.Normal;
     }
+    private bool _edgeOverlays => _fullscreen || _borderless; // 全屏/无边框同一边缘弹出逻辑
     private WindowState _prevState;
     private Rect _prevBounds;
     private bool _hasPrevBounds; // 多点中键/全屏不覆盖原始外框，退出必回原样
@@ -67,6 +68,9 @@ public partial class MainWindow : Window
     private int _pendingIndex = -1;
     private bool _suppressNextClickUp;
     private bool _playlistVisible = true;
+    private bool _playlistDesired = true; // 连点只翻转目标状态，队列逐个呈现不叠帧闪烁
+    private bool _playlistBusy;
+    private bool _borderlessPlaylistWasVisible; // 中键前列表状态，退出原样恢复
     private DateTime _suppressFitUntil = DateTime.MinValue;
     private bool _isSizing;               // 用户拖动缩放中：周期适配不许插手打架
     private bool _hasSizingStart;
@@ -200,7 +204,7 @@ public partial class MainWindow : Window
         };
         BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏鼠标在底栏上保持显示
         BottomBar.MouseLeave += (_, _) => HideFullscreenBar(); // 鼠标拿走立马消失，不延迟等待
-        PlaylistPanel.MouseMove += (_, _) => { if (_fullscreen) ShowFullscreenPlaylist(); };
+        PlaylistPanel.MouseMove += (_, _) => { if (_edgeOverlays) ShowFullscreenPlaylist(); };
         PlaylistPanel.MouseLeave += (_, _) => HideFullscreenPlaylist();
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
@@ -1064,7 +1068,7 @@ public partial class MainWindow : Window
     private void OnWindowPreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (_seeking) UpdateThumbPreview(e.GetPosition(Progress).X);
-        if (_fullscreen)
+        if (_edgeOverlays)
         {
             var pos = e.GetPosition(RootGrid);
             UpdateFullscreenEdges(pos.X, pos.Y);
@@ -1074,7 +1078,7 @@ public partial class MainWindow : Window
     // 仅全屏生效，拿走消失；已显现时鼠标在其容器内保持显示。
     private void UpdateFullscreenEdges(double mx, double my)
     {
-        if (!_fullscreen || ActualWidth <= 0 || ActualHeight <= 0) return;
+        if (!_edgeOverlays || ActualWidth <= 0 || ActualHeight <= 0) return;
         // 最右边 24px 唤出播放列表容器、最下面 24px 唤出进度条工具栏容器，
         // 已唤出时鼠标在容器内保持，移走立马消失；仅全屏生效，两容器互不打架
         bool playlistOpen = FullscreenPlaylistPopup.IsOpen;
@@ -1090,12 +1094,12 @@ public partial class MainWindow : Window
     }
     private void ShowFullscreenPlaylist()
     {
-        if (!_fullscreen) return;
+        if (!_edgeOverlays) return;
         PlaylistPanel.Visibility = Visibility.Visible;
         if (FullscreenPlaylistPopup.IsOpen) return; // 已贴最右边弹出，鼠标移动不重算不抖
         // AbsolutePoint 屏幕坐标：右边缘贴屏幕最右边（bounds.Right），
         // 不再相对 RootGrid 算偏移（曾出现列表不在最右、右侧还露视频）
-        var bounds = CurrentMonitorBounds();
+        var bounds = _fullscreen ? CurrentMonitorBounds() : new Rect(Left, Top, ActualWidth, ActualHeight);
         PlaylistPanel.Width = 230;
         PlaylistPanel.Height = SafeSize(bounds.Height, MinWindowHeight);
         FullscreenPlaylistPopup.HorizontalOffset = bounds.Right - 230;
@@ -1256,6 +1260,27 @@ public partial class MainWindow : Window
             chrome.GlassFrameThickness = frameOpacity < 0.999
                 ? new Thickness(-1) : new Thickness(0);
         }
+        // 主窗透明根源：Window/RootGrid 双层 BgBrush 把玻璃盖死，子窗能透主窗不能。
+        // 透明时两层都让开（Transparent），只剩各容器 alpha 底色透出桌面；
+        // 文字/图标刷子永远不透明。100% 恢复底色走不透明快路径。
+        bool transparent = frameOpacity < 0.999;
+        if (PresentationSource.FromVisual(this) is HwndSource hs)
+            hs.CompositionTarget.BackgroundColor = transparent ? Colors.Transparent : pal.Bg;
+        if (transparent)
+        {
+            Background = Brushes.Transparent;
+            if (_bgImageBrush != null && !string.IsNullOrEmpty(_s.BackgroundImage) &&
+                _bgImageLoadedPath == _s.BackgroundImage)
+            { _bgImageBrush.Opacity = frameOpacity; RootGrid.Background = _bgImageBrush; }
+            else RootGrid.Background = Brushes.Transparent;
+        }
+        else
+        {
+            SetResourceReference(BackgroundProperty, "BgBrush");
+            if (_bgImageBrush != null) _bgImageBrush.Opacity = 1;
+            if (string.IsNullOrEmpty(_s.BackgroundImage))
+                RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
+        }
         if (light) return; // 拖透明滑杆轻量路径：只换刷子/玻璃/视频 alpha，不做重活
         ThemeHelper.ApplyToAllWindows(); // 所有窗口标题栏/边框/圆角跟主题
         ApplyWindowClip();
@@ -1266,8 +1291,8 @@ public partial class MainWindow : Window
                 if (_bgImageBrush == null || _bgImageLoadedPath != _s.BackgroundImage)
                 {
                     var img = new BitmapImage(new Uri(_s.BackgroundImage)); img.Freeze();
-                    _bgImageBrush = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
-                    _bgImageBrush.Freeze(); _bgImageLoadedPath = _s.BackgroundImage;
+                    _bgImageBrush = new ImageBrush(img) { Stretch = Stretch.UniformToFill, Opacity = frameOpacity };
+                    _bgImageLoadedPath = _s.BackgroundImage; // 刷子不冻结：透明度要随滑杆变，图片本身已冻结
                 }
                 RootGrid.Background = _bgImageBrush; // 缓存复用，不反复解码大图卡滑杆
             }
@@ -1316,11 +1341,25 @@ public partial class MainWindow : Window
 
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
+        if (_fullscreen || _borderless) return;
+        // 点太快/太多根治：连点只翻转目标状态，不叠加执行；当前一帧
+        // 呈现完（Render 优先级）才处理下一个目标，画面不闪空白透明。
+        _playlistDesired = !_playlistDesired;
+        if (_playlistBusy) return;
+        _playlistBusy = true;
+        PumpPlaylistToggle();
+    }
+    private void PumpPlaylistToggle()
+    {
+        if (_playlistVisible == _playlistDesired) { _playlistBusy = false; return; }
+        TogglePlaylistOnce(_playlistDesired);
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, PumpPlaylistToggle);
+    }
+    private void TogglePlaylistOnce(bool show)
+    {
         // 只动上面白条和右边框：右边播放列表整体隐藏/恢复、文件信息立马
         // 隐藏、白条等比例缩小到该有位置、前3图标向右对齐贴住4按钮。视频画面
         // 钉住原尺寸原位置，不动、不刷新、不改比例、不重算黑边。
-        if (_fullscreen || _borderless) return;
-        bool show = !_playlistVisible;
         _suppressFitUntil = DateTime.MaxValue; // 不许比例适配插手改视频
         PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
         FreezeRedraw(true);
@@ -1339,7 +1378,7 @@ public partial class MainWindow : Window
             _playlistVisible = show;
             ApplyPlaylistVisibility();
             WindowState = WindowState.Maximized;
-            UpdateLayout(); UnpinVideoSize(); // 冻结期间完成最终布局，解冻只呈现一帧
+            UpdateLayout(); UnpinVideoSize(); FlushRender(); // 最终帧合成完才解冻，不闪空白透明
             FreezeRedraw(false);
             return;
         }
@@ -1363,7 +1402,7 @@ public partial class MainWindow : Window
         }
         _playlistVisible = show;
         ApplyPlaylistVisibility();
-        UpdateLayout(); UnpinVideoSize(); // 冻结期间完成最终布局：解冻前不呈现中间帧（空白透明闪烁根源）
+        UpdateLayout(); UnpinVideoSize(); FlushRender(); // 最终帧合成完才解冻：连点也不闪空白透明
         FreezeRedraw(false);
     }
     private void ApplyPlaylistVisibility()
@@ -1855,19 +1894,19 @@ public partial class MainWindow : Window
         Left = bounds.Left; Top = bounds.Top;
         Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
         if (topmost) Topmost = true;
-        UpdateLayout(); // 冻结期间完成最终布局，解冻只呈现一帧，不闪空白/透明
+        UpdateLayout(); FlushRender(); // 最终帧合成完才解冻，不闪空白/透明
         FreezeRedraw(false);
-        if (overlays) _host.SyncAndRedraw(); // 全屏画面铺满才同步；无边框视频不动不刷新
+        if (_fullscreen) _host.SyncAndRedraw(); // 全屏画面铺满才同步；无边框视频不动不刷新
         Keyboard.Focus(this);
     }
 
     private bool _barPopupOpen; // 倍速/音量面板打开时底栏不消失，面板关了再按鼠标位置即时判定
     private void ShowFullscreenBar()
     {
-        if (!_fullscreen) return;
+        if (!_edgeOverlays) return;
         BottomBar.Visibility = Visibility.Visible;
         if (FullscreenBarPopup.IsOpen) return; // 已贴最下面弹出，鼠标移动不重算不抖
-        var bounds = CurrentMonitorBounds(); // AbsolutePoint 屏幕坐标贴最下面
+        var bounds = _fullscreen ? CurrentMonitorBounds() : new Rect(Left, Top, ActualWidth, ActualHeight); // 贴画面最下面
         BottomBar.Width = SafeSize(bounds.Width, MinWindowWidth);
         BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
         double barH = Math.Max(24, BottomBar.DesiredSize.Height);
@@ -1877,7 +1916,7 @@ public partial class MainWindow : Window
     }
     private void HideFullscreenBar()
     {
-        if (!_fullscreen || _barPopupOpen) return;
+        if (!_edgeOverlays || _barPopupOpen) return;
         if (FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = false; // 移走立马消失
     }
 
@@ -1905,6 +1944,7 @@ public partial class MainWindow : Window
         UpdateLayout(); // 冻结期间完成最终布局（含顶栏/底栏恢复），解冻不留透明条
         if (pinVideo) UnpinVideoSize();
         _hasPrevBounds = false;
+        UpdateLayout(); FlushRender();
         FreezeRedraw(false);
         if (!pinVideo) _host.SyncAndRedraw(); // 全屏退出画面尺寸变了才同步一次；无边框视频不动
     }
@@ -1935,6 +1975,13 @@ public partial class MainWindow : Window
     // 必须失效重绘主窗表面——只发 WM_SETREDRAW true 不失效，旧顶栏会
     // 残留显示、新露出的区域会是空白透明条（中键/播放列表闪烁根源）。
     // 不带 RDW_ALLCHILDREN：只重绘 WPF 边框表面，视频子窗不动不刷新。
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    // 等 WPF 渲染队列与 DWM 合成把最终帧做完再解冻呈现，中间帧不露面
+    private void FlushRender()
+    {
+        Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+        try { DwmFlush(); } catch { }
+    }
     private void FreezeRedraw(bool freeze)
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -1955,28 +2002,46 @@ public partial class MainWindow : Window
     private void EnterBorderless()
     {
         if (_borderless || ToggleDebounced()) return;
-        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); } // 先恢复布局再量画面，防量到全屏旧尺寸
-        // 当前视频画面在屏幕上的矩形（DIP，最大化时也准确）
+        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); }
+        // 用户逻辑：先检测播放列表开关，没隐藏先把它关了隐藏；
+        // 只剩上边框、下边框，再把这两个隐藏。视频画面不动不刷新。
+        _borderlessPlaylistWasVisible = _playlistVisible;
+        _prevState = WindowState;
+        _prevBounds = WindowState == WindowState.Maximized
+            ? RestoreBounds : new Rect(Left, Top, Width, Height);
+        _prevTopmost = Topmost;
+        _hasPrevBounds = true; // 原始外框先记好，隐藏列表/边框都不覆盖
+        if (_playlistVisible)
+        {
+            _playlistDesired = false;
+            TogglePlaylistOnce(false); // 只收右边框，视频钉住原样
+            _playlistWasMaximized = false; // 退出按原始状态恢复，不走列表恢复分支
+            _playlistWidthBeforeHide = double.NaN;
+            UpdateLayout();
+        }
         var dpi = VisualTreeHelper.GetDpi(this);
         var screenPt = _host.PointToScreen(new Point(0, 0));
         double picLeft = screenPt.X / dpi.DpiScaleX, picTop = screenPt.Y / dpi.DpiScaleY;
         double picW = Math.Max(50, _host.ActualWidth), picH = Math.Max(50, _host.ActualHeight);
-        double aspect = VideoAspect(); // 与横竖屏同一比例计算，不单独一套
+        double aspect = VideoAspect();
         if (aspect > 0)
         {
             if (picW / picH > aspect) { double w = picH * aspect; picLeft += (picW - w) / 2; picW = w; }
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
         _borderless = true;
-        // 只隐藏其他边框只显示播放画面：外框收缩到画面矩形，视频容器
-        // 恰好填满该矩形，画面大小位置不变、不刷新，如最小化恢复。
-        // 不再钉住/松开（松开在解冻后会多呈现一帧中间状态）。
-        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
+        // 隐藏上/下边框；对应全屏逻辑：鼠标到画面最下面弹下面框、
+        // 最右边弹右边框，移走消失（overlays 与全屏同一套）。
+        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: true, topmost: false);
     }
     private void ExitBorderless(bool force = false)
     {
         if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
+        _playlistVisible = _borderlessPlaylistWasVisible; // 列表按中键前状态恢复
+        _playlistDesired = _playlistVisible;
+        _playlistWasMaximized = false;
+        _playlistWidthBeforeHide = double.NaN;
         ExitImmersive(pinVideo: true); // 只加回边框，视频不动不刷新不改比例
     }
 
@@ -2089,12 +2154,12 @@ public partial class MainWindow : Window
         _lastMouseMsg = msg; _lastMouseW = wParam.ToInt64(); _lastMouseL = lParam.ToInt64(); _lastMouseAt = now;
         // 鼠标移动消息极频繁：普通移动直接丢弃，绝不逐条 Dispatcher.Invoke 堵 UI 线程造成卡顿；
         // 只有全屏唤出底栏、放大后拖动画面才需要处理
-        if (msg == 0x0200 && !_fullscreen && (wParam.ToInt64() & 0x0001) == 0) return;
+        if (msg == 0x0200 && !_edgeOverlays && (wParam.ToInt64() & 0x0001) == 0) return;
         Dispatcher.BeginInvoke(() =>
         {
             int x = (short)(lParam.ToInt64() & 0xFFFF);
             int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
-            if (msg == 0x0200 && _fullscreen)
+            if (msg == 0x0200 && _edgeOverlays)
             {
                 // 视频子窗盖住窗口时 WPF 收不到移动，走原生消息同一判定
                 var dpi = VisualTreeHelper.GetDpi(this);
