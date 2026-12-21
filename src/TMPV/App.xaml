@@ -4,6 +4,7 @@
     <Application.Resources>
         <!-- 主题色：黑色主题全部黑底白字，白色主题全部白底黑字（ApplyTheme 切换） -->
         <SolidColorBrush x:Key="BgBrush" Color="#101116"/>
+        <SolidColorBrush x:Key="VideoBgBrush" Color="#000000"/>
         <SolidColorBrush x:Key="PanelBrush" Color="#17181D"/>
         <SolidColorBrush x:Key="PanelBrush2" Color="#1E1F24"/>
         <SolidColorBrush x:Key="TextBrush" Color="#E8E8EA"/>
@@ -13,7 +14,7 @@
         <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6"/>
         <!-- 圆角全局资源：Win11 普通圆角 / Win10 方角=0，普及到所有按钮、选项框、菜单、提示框、弹窗 -->
         <CornerRadius x:Key="CornerRadius">7</CornerRadius>
-        <CornerRadius x:Key="TrackRadius">2</CornerRadius>
+        <CornerRadius x:Key="TrackRadius">4</CornerRadius>
         <CornerRadius x:Key="ToggleRadius">11</CornerRadius>
 
         <Style TargetType="Window">
@@ -72,7 +73,7 @@
                                     <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource AccentBrush}"/>
+                                                <Border x:Name="TrackFill" Height="8" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource AccentBrush}"/>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
@@ -81,13 +82,13 @@
                                     <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource BorderBrush}"/>
+                                                <Border x:Name="TrackRest" Height="8" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource BorderBrush}"/>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
                                 </Track.IncreaseRepeatButton>
                                 <Track.Thumb>
-                                    <Thumb Width="13" Height="13" Focusable="False">
+                                    <Thumb x:Name="SliderThumb" Width="18" Height="18" Focusable="False">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
                                                 <Ellipse Fill="{DynamicResource AccentBrush}" Stroke="White" StrokeThickness="1.5"/>
@@ -97,6 +98,14 @@
                                 </Track.Thumb>
                             </Track>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TrackFill" Property="Height" Value="11"/>
+                                <Setter TargetName="TrackRest" Property="Height" Value="11"/>
+                                <Setter TargetName="SliderThumb" Property="Width" Value="21"/>
+                                <Setter TargetName="SliderThumb" Property="Height" Value="21"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -110,7 +119,7 @@
                                         <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
-                                                    <Border Width="4" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource AccentBrush}"/>
+                                                    <Border Width="8" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource AccentBrush}"/>
                                                 </ControlTemplate>
                                             </RepeatButton.Template>
                                         </RepeatButton>
@@ -119,13 +128,13 @@
                                         <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
-                                                    <Border Width="4" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource BorderBrush}"/>
+                                                    <Border Width="8" CornerRadius="{DynamicResource TrackRadius}" Background="{DynamicResource BorderBrush}"/>
                                                 </ControlTemplate>
                                             </RepeatButton.Template>
                                         </RepeatButton>
                                     </Track.IncreaseRepeatButton>
                                     <Track.Thumb>
-                                        <Thumb Width="13" Height="13" Focusable="False">
+                                        <Thumb x:Name="SliderThumb" Width="18" Height="18" Focusable="False">
                                             <Thumb.Template>
                                                 <ControlTemplate TargetType="Thumb">
                                                     <Ellipse Fill="{DynamicResource AccentBrush}" Stroke="White" StrokeThickness="1.5"/>
