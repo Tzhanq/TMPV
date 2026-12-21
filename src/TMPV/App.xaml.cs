@@ -62,7 +62,19 @@ internal static class ThemeHelper
         return true;
     }
 
-    private static int ColorRef(byte r, byte g, byte b) => r | (g << 8) | (b << 16);
+    private static int ColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
+
+    // 总分总：主题是总，白天/夜晚只是分——色板单一来源，
+    // 主窗刷子、标题栏、遮挡画面全部取同一份，不各写一套颜色
+    public readonly record struct Palette(Color Bg, Color Panel, Color Text, Color Muted,
+        Color Border, Color Panel2, Color Hover);
+    public static Palette ColorsOf(bool dark) => dark
+        ? new(Color.FromRgb(0x10,0x11,0x16), Color.FromRgb(0x17,0x18,0x1D),
+              Color.FromRgb(0xE8,0xE8,0xEA), Color.FromRgb(0x9A,0x9B,0xA1),
+              Color.FromRgb(0x26,0x27,0x2C), Color.FromRgb(0x1E,0x1F,0x24), Color.FromRgb(0x2A,0x2B,0x31))
+        : new(Color.FromRgb(0xF5,0xF5,0xF7), Colors.White,
+              Color.FromRgb(0x1D,0x1D,0x1F), Color.FromRgb(0x6E,0x6E,0x73),
+              Color.FromRgb(0xD2,0xD2,0xD7), Color.FromRgb(0xF5,0xF5,0xF7), Color.FromRgb(0xE8,0xE8,0xED));
 
     public static void ApplyToWindow(Window window)
     {
@@ -76,9 +88,10 @@ internal static class ThemeHelper
             DwmSetWindowAttribute(hwnd, DwmUseImmersiveDarkMode, ref darkMode, sizeof(int));
             int corner = rounded ? 2 : 1;
             DwmSetWindowAttribute(hwnd, DwmWindowCornerPreference, ref corner, sizeof(int));
-            int caption = dark ? ColorRef(0x17, 0x18, 0x1D) : ColorRef(0xFF, 0xFF, 0xFF); // 白天苹果白标题栏
-            int text = dark ? ColorRef(0xE8, 0xE8, 0xEA) : ColorRef(0x1D, 0x1D, 0x1F);
-            int border = dark ? ColorRef(0x26, 0x27, 0x2C) : ColorRef(0xD2, 0xD2, 0xD7); // 苹果灰边框
+            var pal = ColorsOf(dark); // 与主窗同一色板
+            int caption = ColorRef(pal.Panel);
+            int text = ColorRef(pal.Text);
+            int border = ColorRef(pal.Border);
             DwmSetWindowAttribute(hwnd, DwmCaptionColor, ref caption, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmTextColor, ref text, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmBorderColor, ref border, sizeof(int));
