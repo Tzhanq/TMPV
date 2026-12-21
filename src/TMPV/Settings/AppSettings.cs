@@ -5,6 +5,7 @@ namespace TMPV.Settings;
 
 public sealed class AppSettings
 {
+    public int SettingsVersion { get; set; } = 0;
     // 外观
     public string ThemeMode { get; set; } = "夜晚";       // 白天 / 夜晚 / 跟随系统
     public string AccentColor { get; set; } = "#3B82F6";  // 蓝色
@@ -15,7 +16,7 @@ public sealed class AppSettings
     public double LastWindowTop { get; set; } = double.NaN;
 
     // 播放
-    public double RegularSpeed { get; set; } = 1.5;
+    public double RegularSpeed { get; set; } = 1.0; // 打开视频默认 1 倍速
     public double LongPressSpeed { get; set; } = 3.0;
     public double LongPressSeconds { get; set; } = 0.3;
     public string PlayMode { get; set; } = "列表循环";
@@ -88,11 +89,22 @@ public sealed class AppSettings
             if (File.Exists(FilePath))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
-                if (s != null) return s;
+                if (s != null)
+                {
+                    if (s.SettingsVersion < 1)
+                    {
+                        // 旧版默认常规倍速 1.50 是默认值遗留，改回 1.00；随机播放已改为播完暂停
+                        if (Math.Abs(s.RegularSpeed - 1.5) < 0.001) s.RegularSpeed = 1.0;
+                        if (s.PlayMode == "随机播放") s.PlayMode = "播完暂停";
+                        s.SettingsVersion = 1;
+                        s.Save();
+                    }
+                    return s;
+                }
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings();
+        return new AppSettings { SettingsVersion = 1 };
     }
 
     public void Save()
