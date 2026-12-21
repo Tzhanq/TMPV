@@ -151,6 +151,10 @@ internal static class ThemeHelper
         }
     }
 
+    // 所有窗口/提示弹窗标题字统一：加粗 15，与普通页面字体（12~13）有区别
+    public const double WindowTitleFontSize = 15;
+    public static readonly FontWeight WindowTitleFontWeight = FontWeights.Bold;
+
     /// <summary>无图标标题栏：自绘标题行只有文字+关闭叉，绝不放图标；
     /// 任务栏/Alt-Tab/预览靠 Window.Icon 的高清大图显示。圆角跟全局资源。</summary>
     public static (Border Root, TextBlock TitleText) NoIconChrome(Window window, string title, UIElement content)
@@ -172,7 +176,8 @@ internal static class ThemeHelper
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var titleText = new TextBlock { Text = title, FontSize = 13,
+        var titleText = new TextBlock { Text = title, FontSize = WindowTitleFontSize,
+            FontWeight = WindowTitleFontWeight,
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
         var close = new Button { Content = "✕", Width = 34, Height = 32, Padding = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
@@ -241,7 +246,8 @@ internal static class Dialogs
         root.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
         root.SetResourceReference(Border.CornerRadiusProperty, "CornerRadius");
         var panel = new StackPanel();
-        panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, FontSize = 15 });
+        panel.Children.Add(new TextBlock { Text = title,
+            FontWeight = ThemeHelper.WindowTitleFontWeight, FontSize = ThemeHelper.WindowTitleFontSize });
         panel.Children.Add(new TextBlock
         {
             Text = message, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 16),
