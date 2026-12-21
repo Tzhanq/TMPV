@@ -235,7 +235,7 @@ public sealed class MpvPlayer : IDisposable
         Command("osd-overlay", "1", "ass-events", ass, "1280", "720", "0", "no");
     }
     public void HideOverlay() => Command("osd-overlay", "1", "none", "");
-    public void ShowOsd(string text) => Command("show-text", text, "900");
+    public void ShowOsd(string text, int ms = 900) => Command("show-text", text, ms.ToString()); // 短暂显示后立即消失，不常驻
 
     public JsonElement? GetJson(string name)
     {
