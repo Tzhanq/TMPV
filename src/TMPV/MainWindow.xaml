@@ -125,8 +125,8 @@
               </Button>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
-              <Button ToolTip="上一帧 ," Click="OnFrameBack" Content="-1f"/>
-              <Button ToolTip="下一帧 ." Click="OnFrameStep" Content="+1f"/>
+              <Button x:Name="BtnFrameBack" ToolTip="上一帧 ," Click="OnFrameBack" Content="-1f"/>
+              <Button x:Name="BtnFrameStep" ToolTip="下一帧 ." Click="OnFrameStep" Content="+1f"/>
             </StackPanel>
             <Button x:Name="BtnAb" ToolTip="AB 点循环 L" Click="OnAbLoop" Content="A-B" Margin="0,0,18,0"/>
             <Button x:Name="BtnPlayMode" ToolTip="播放模式：列表循环 R" Click="OnPlayMode" Margin="0,0,18,0">
@@ -157,11 +157,11 @@
                 <TextBlock x:Name="TxtVolume" Text="64" Margin="5,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
-            <Button ToolTip="媒体详情 Tab" Click="OnMediaDetails" Margin="0,0,14,0">
+            <Button x:Name="BtnMedia" ToolTip="媒体详情 Tab" Click="OnMediaDetails" Margin="0,0,14,0">
               <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                     StrokeThickness="1.8" Data="M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,11 L12,16 M12,7.5 L12,7.6"/>
             </Button>
-            <Button ToolTip="全屏 F" Click="OnFullscreen">
+            <Button x:Name="BtnFullscreen" ToolTip="全屏 F" Click="OnFullscreen">
               <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                     StrokeThickness="1.8" Data="M4,9 L4,4 L9,4 M20,9 L20,4 L15,4 M4,15 L4,20 L9,20 M20,15 L20,20 L15,20"/>
             </Button>
@@ -195,11 +195,25 @@
             <DataTemplate>
               <Grid>
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="14"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                <Path Grid.Column="0" Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
+                      Stroke="White" StrokeThickness="1.8" StrokeLineJoin="Round"
+                      Data="M6,4 L16,12 L6,20 Z">
+                  <Path.Style>
+                    <Style TargetType="Path">
+                      <Setter Property="Visibility" Value="Hidden"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Path.Style>
+                </Path>
+                <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Path}"/>
-                <TextBlock Grid.Column="1" Text="{Binding DurationText}" Margin="8,0,0,0" Opacity="0.75"
+                <TextBlock Grid.Column="2" Text="{Binding DurationText}" Margin="8,0,0,0" Opacity="0.75"
                            Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"/>
               </Grid>
             </DataTemplate>
