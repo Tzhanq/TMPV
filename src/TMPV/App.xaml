@@ -6,6 +6,7 @@
         <!-- 主题色：黑色主题全部黑底白字，白色主题全部白底黑字（ApplyTheme 切换） -->
         <SolidColorBrush x:Key="BgBrush" Color="#101116" po:Freeze="True"/>
         <SolidColorBrush x:Key="VideoBgBrush" Color="#000000" po:Freeze="True"/>
+        <SolidColorBrush x:Key="VideoAreaBrush" Color="#0B0C10" po:Freeze="True"/>
         <SolidColorBrush x:Key="PanelBrush" Color="#17181D" po:Freeze="True"/>
         <SolidColorBrush x:Key="PanelBrush2" Color="#1E1F24" po:Freeze="True"/>
         <SolidColorBrush x:Key="TextBrush" Color="#E8E8EA" po:Freeze="True"/>
