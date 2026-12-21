@@ -99,7 +99,7 @@ public sealed class MpvPlayer : IDisposable
             }
             SetOption("hwdec", "auto-safe");          // 硬解优先，不支持自动软解
             SetOption("osc", "no");                    // 不用 MPV 自带界面
-            SetOption("osd-level", "3");               // Tab 媒体信息纯文字浮层靠 OSD 显示
+            SetOption("osd-level", "1");               // 只留进度条级 OSD：去掉暂停/时间/百分比那一个，其他提示（show-text/Tab浮层）保留
             SetOption("input-default-bindings", "no"); // 按键全部由 TMPV 管
             SetOption("input-vo-keyboard", "no");
             SetOption("terminal", "no");
@@ -231,7 +231,7 @@ public sealed class MpvPlayer : IDisposable
         string esc = text.Replace("\\", "\\\\").Replace("{", "\\{").Replace("}", "\\}")
                          .Replace("\r\n", "\n").Replace("\n", "\\N");
         string ass = "{\\an7\\fs20\\bord1\\shad1}" + esc;
-        SetString("osd-level", "3"); // 确保 OSD 浮层不被 osd-level 挡住
+        SetString("osd-level", "1"); // Tab 浮层走 osd-overlay 独立通道，不需要抬高 osd-level（抬高会带出暂停/时间 OSD）
         Command("osd-overlay", "1", "ass-events", ass, "1280", "720", "0", "no");
     }
     public void HideOverlay() => Command("osd-overlay", "1", "none", "");
