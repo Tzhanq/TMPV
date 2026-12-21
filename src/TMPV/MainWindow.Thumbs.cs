@@ -10,19 +10,25 @@ namespace TMPV;
 // 进度悬停预览缩略图（partial 拆分，主文件过大）
 public partial class MainWindow
 {
-    private void OnProgressHover(object sender, MouseEventArgs e)
+    private void OnProgressHover(object sender, MouseEventArgs e) =>
+        UpdateThumbPreview(e.GetPosition(Progress).X);
+
+    // 悬停与拖动同一路径：拖动拇指时由窗口隧道移动喂同样的 x，
+    // 不读 mpv/磁盘、不解码，只查内存缓存+定位，立马跟上不迟缓。
+    private void UpdateThumbPreview(double mouseX)
     {
         // 流畅第一：拖动中绝不在 UI 线程读 mpv 属性、读磁盘、解码图片。
         // 时长用缓存，图只用内存缓存；未命中保留上一张，松手后再生成。
         double dur = _durationCache;
         if (dur <= 0) dur = _durationCache = _mpv.GetDouble("duration");
         if (dur <= 0 || Progress.ActualWidth <= 0 || _currentIndex < 0) return;
-        double x = e.GetPosition(Progress).X;
+        double x = mouseX;
         double ratio = Math.Clamp(x / Progress.ActualWidth, 0, 1);
         double time = dur * ratio;
         string ab = _abA.HasValue && _abB.HasValue
             ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
-        ThumbTime.Text = FormatTime(time) + ab;
+        string label = FormatTime(time) + ab;
+        if (ThumbTime.Text != label) ThumbTime.Text = label; // 同字不重设，拖动不触发布局
         _thumbCenterX = Math.Clamp(x, 0, Progress.ActualWidth);
         if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
         int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
@@ -74,10 +80,11 @@ public partial class MainWindow
             ThumbPreview.Measure(new Size(ThumbPreviewWidth, double.PositiveInfinity));
             _thumbPreviewHeight = ThumbPreview.DesiredSize.Height;
         }
-        double left = Math.Clamp(_thumbCenterX - ThumbPreviewWidth / 2, 0,
-            Math.Max(0, Progress.ActualWidth - ThumbPreviewWidth));
-        ThumbPopup.HorizontalOffset = left;
-        ThumbPopup.VerticalOffset = -_thumbPreviewHeight - 6;
+        double left = Math.Round(Math.Clamp(_thumbCenterX - ThumbPreviewWidth / 2, 0,
+            Math.Max(0, Progress.ActualWidth - ThumbPreviewWidth)));
+        double top = -_thumbPreviewHeight - 6;
+        if (Math.Abs(ThumbPopup.HorizontalOffset - left) > 0.5) ThumbPopup.HorizontalOffset = left;
+        if (Math.Abs(ThumbPopup.VerticalOffset - top) > 0.5) ThumbPopup.VerticalOffset = top;
     }
 
     private void OnProgressLeave(object sender, MouseEventArgs e)
