@@ -41,8 +41,19 @@ public partial class MainWindow : Window
     private bool _showRemaining;
     private bool _tabOverlay;
     private Key _lastKeyDownKey; private ModifierKeys _lastKeyDownMods; private DateTime _lastKeyDownAt = DateTime.MinValue; // 同一按键多路到达去重，防 Tab 浮层开关两次抵消
-    private bool _fullscreen;
-    private bool _borderless;
+    // 总分总：沉浸模式是总，全屏/无边框只是分（目标矩形不同），一套逻辑
+    private enum ChromeMode { Normal, Fullscreen, Borderless }
+    private ChromeMode _mode = ChromeMode.Normal;
+    private bool _fullscreen
+    {
+        get => _mode == ChromeMode.Fullscreen;
+        set => _mode = value ? ChromeMode.Fullscreen : ChromeMode.Normal;
+    }
+    private bool _borderless
+    {
+        get => _mode == ChromeMode.Borderless;
+        set => _mode = value ? ChromeMode.Borderless : ChromeMode.Normal;
+    }
     private WindowState _prevState;
     private Rect _prevBounds;
     private bool _prevTopmost;
@@ -1136,15 +1147,15 @@ public partial class MainWindow : Window
         var res = Application.Current.Resources;
         byte frameA = (byte)Math.Round(Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 255); // 边框透明度，视频不受影响
         SolidColorBrush Frame(Color c) => FrozenBrush(Color.FromArgb(frameA, c.R, c.G, c.B)); // 透明度变化新建冻结刷子替换，绝不改已冻结对象
-        // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
-        res["BgBrush"] = Frame(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
-        res["PanelBrush"] = Frame(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
+        var pal = ThemeHelper.ColorsOf(dark); // 色板单一来源，白天/夜晚只是分
+        res["BgBrush"] = Frame(pal.Bg);
+        res["PanelBrush"] = Frame(pal.Panel);
         res["VideoBgBrush"] = FrozenBrush(Colors.Black); // 无画面区永远纯黑，白天主题也不许白溢出
-        res["TextBrush"] = FrozenBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        res["MutedBrush"] = FrozenBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
-        res["BorderBrush"] = Frame(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
-        res["PanelBrush2"] = Frame(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
-        res["HoverBrush"] = Frame(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
+        res["TextBrush"] = FrozenBrush(pal.Text);
+        res["MutedBrush"] = FrozenBrush(pal.Muted);
+        res["BorderBrush"] = Frame(pal.Border);
+        res["PanelBrush2"] = Frame(pal.Panel2);
+        res["HoverBrush"] = Frame(pal.Hover);
         ThemeIcon.Data = FrozenGeometry(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
@@ -1702,23 +1713,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private void EnterFullScreenCore(bool borderless)
+    // 沉浸模式统一入口（总）：隐藏各容器、去缩放边、铺到目标矩形一次呈现；
+    // 全屏分=整屏+边缘覆盖容器+置顶，无边框分=当前画面矩形原样
+    private void EnterImmersive(Rect bounds, bool overlays, bool topmost)
     {
         _prevState = WindowState;
         _prevBounds = WindowState == WindowState.Maximized
             ? RestoreBounds : new Rect(Left, Top, Width, Height);
         _prevTopmost = Topmost;
-        Rect bounds = CurrentMonitorBounds();
         FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
-        SetChromeContainersVisible(false); // 进全屏各容器立马消失，只剩视频容器画面
-        SetFullscreenOverlays(true);
+        SetChromeContainersVisible(false); // 各容器立马消失，只剩视频容器画面
+        if (overlays) SetFullscreenOverlays(true);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
         MinWidth = 0; MinHeight = 0;
-        WindowState = WindowState.Normal; // 先退出最大化，才能铺满含任务栏的整屏
+        WindowState = WindowState.Normal;
         Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
-        Topmost = true;
+        if (topmost) Topmost = true;
         FreezeRedraw(false);
         _host.SyncAndRedraw(); // 只同步一次子窗尺寸，不反复重绘
         Keyboard.Focus(this);
@@ -1736,7 +1748,8 @@ public partial class MainWindow : Window
         BottomBar.Visibility = Visibility.Collapsed; // 鼠标拿走立马消失，不等定时器
     }
 
-    private void ExitFullScreenCore()
+    // 沉浸模式统一出口（总）：全屏/无边框共用同一恢复逻辑
+    private void ExitImmersive(bool fitAfter = false)
     {
         FreezeRedraw(true);
         SetFullscreenOverlays(false);
@@ -1750,6 +1763,12 @@ public partial class MainWindow : Window
         WindowState = _prevState;
         FreezeRedraw(false);
         _host.SyncAndRedraw();
+        if (fitAfter)
+        {
+            _suppressFitUntil = DateTime.MinValue;
+            ScheduleRedraw();
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo());
+        }
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1764,15 +1783,12 @@ public partial class MainWindow : Window
         if (ToggleDebounced()) return;
         if (_borderless) { ExitBorderless(force: true); return; }
         _fullscreen = !_fullscreen;
-        if (_fullscreen) EnterFullScreenCore(borderless: false); // 只剩视频+底部播放栏
-        else ExitFullScreenCore();
+        if (_fullscreen) EnterImmersive(CurrentMonitorBounds(), overlays: true, topmost: true);
+        else ExitImmersive();
     }
 
     // 无边框（中键单击）：不是全屏。窗口不放大不缩小画面——外框收缩到当前视频画面
     // 所在矩形，只去掉标题栏/工具栏/播放列表等所有框框，画面大小位置完全不变。
-    private Rect _borderlessPrevBounds;
-    private WindowState _borderlessPrevState;
-    private bool _borderlessPrevTopmost;
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
     private void FreezeRedraw(bool freeze)
@@ -1784,54 +1800,26 @@ public partial class MainWindow : Window
     private void EnterBorderless()
     {
         if (_borderless || ToggleDebounced()) return;
-        if (_fullscreen) { _fullscreen = false; ExitFullScreenCore(); }
-        _borderlessPrevState = WindowState;
-        _borderlessPrevBounds = WindowState == WindowState.Maximized
-            ? RestoreBounds : new Rect(Left, Top, Width, Height);
-        _borderlessPrevTopmost = Topmost;
+        if (_fullscreen) { _fullscreen = false; ExitImmersive(); }
         // 当前视频画面在屏幕上的矩形（DIP，最大化时也准确）
         var dpi = VisualTreeHelper.GetDpi(this);
         var screenPt = _host.PointToScreen(new Point(0, 0));
         double picLeft = screenPt.X / dpi.DpiScaleX, picTop = screenPt.Y / dpi.DpiScaleY;
         double picW = Math.Max(50, _host.ActualWidth), picH = Math.Max(50, _host.ActualHeight);
-        // 画面框内若有黑边（比例偏差），外框只收缩到实际画面矩形，竖视频不带黑边进无边框
-        double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
-        if (dw > 0 && dh > 0)
+        double aspect = VideoAspect(); // 与横竖屏同一比例计算，不单独一套
+        if (aspect > 0)
         {
-            if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
-            double aspect = dw / dh;
             if (picW / picH > aspect) { double w = picH * aspect; picLeft += (picW - w) / 2; picW = w; }
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
         _borderless = true;
-        FreezeRedraw(true); // 批量隐藏各栏+改外框一次呈现，画面不闪
-        SetChromeContainersVisible(false);
-        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
-        ResizeMode = ResizeMode.NoResize;
-        MinWidth = 0; MinHeight = 0; // 最小宽 560 会把竖视频外框顶宽出黑边，必须清零
-        WindowState = WindowState.Normal;
-        Left = picLeft; Top = picTop; Width = picW; Height = picH; // 画面矩形原样保留
-        FreezeRedraw(false);
-        ScheduleRedraw();
+        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
     }
     private void ExitBorderless(bool force = false)
     {
         if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
-        FreezeRedraw(true);
-        SetChromeContainersVisible(true);
-        Topmost = _borderlessPrevTopmost;
-        ResizeMode = ResizeMode.CanResize;
-        var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
-        if (chrome != null) chrome.ResizeBorderThickness = new Thickness(8); // 四边四角都可拖
-        Left = _borderlessPrevBounds.Left; Top = _borderlessPrevBounds.Top;
-        Width = _borderlessPrevBounds.Width; Height = _borderlessPrevBounds.Height;
-        WindowState = _borderlessPrevState;
-        FreezeRedraw(false);
-        _suppressFitUntil = DateTime.MinValue;
-        ScheduleRedraw();
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo()); // 恢复后比例适配，反复切换不残留黑边
+        ExitImmersive(fitAfter: true); // 恢复后比例适配，反复切换不残留黑边
     }
 
     // ---------- 截图 / 导出 ----------
