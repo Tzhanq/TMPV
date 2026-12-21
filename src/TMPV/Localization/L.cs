@@ -93,6 +93,7 @@ internal static class L
         ["基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。"] = "A custom player based on MPV with TikTok/Bilibili-style long-press speed playback controls. Screenshot the current frame to the clipboard with a shortcut and paste it directly. Fast, smooth and responsive.",
         ["清空播放列表？列表中的视频将被移除，文件本身不会被删除。"] = "Clear the playlist? Videos will be removed from the list; the files themselves will not be deleted.",
         ["播放"] = "Play",
+        ["暂停"] = "Pause",
         ["打开文件位置"] = "Open File Location",
         ["从列表中删除"] = "Remove from List",
         ["截图失败"] = "Screenshot Failed",
