@@ -181,7 +181,7 @@
             <Button x:Name="BtnSpeed" ToolTip="倍速 V" Click="OnSpeedPanel" Content="1.00×" Margin="0,0,14,0"/>
             <Button x:Name="BtnVolume" ToolTip="音量 ↑/↓" Click="OnVolumePanel" Margin="0,0,14,0">
               <StackPanel Orientation="Horizontal">
-                <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
+                <Path x:Name="PathVolumeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                       StrokeThickness="1.7" StrokeLineJoin="Round"
                       Data="M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"/>
                 <TextBlock x:Name="TxtVolume" Text="100" Margin="5,0,0,0" VerticalAlignment="Center"/>
