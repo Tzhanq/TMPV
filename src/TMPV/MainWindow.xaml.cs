@@ -169,7 +169,7 @@ public sealed class MpvHost : HwndHost
     }
 
     private static bool IsMouseMsg(int msg) =>
-        msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020A or 0x020B or 0x020C or 0x0200;
+        msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x0207 or 0x0208 or 0x020A or 0x020B or 0x020C or 0x0200;
     private static bool IsKeyMsg(int msg) => msg is 0x0100 or 0x0101 or 0x0104 or 0x0105;
 
     private IntPtr SubclassProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam)
@@ -315,7 +315,7 @@ public partial class MainWindow : Window
     private DispatcherTimer? _longTimer;
     // 左键单击/双击判定
     private DispatcherTimer? _clickTimer;
-    // 右键时序：松开出菜单，再单击消失，再松开无边框
+    // 右键时序：松开出菜单，再右键关闭菜单；无边框改中键单击
     private bool _rightMenuOpen, _rightSecondPress;
     private WindowState _lastWindowState = WindowState.Normal;
     private DispatcherTimer? _redrawTimer;
@@ -634,6 +634,13 @@ public partial class MainWindow : Window
             PlaylistBox.Items.Refresh();
         }
         FitWindowToVideo(); // 画面框跟随视频比例，无多余黑边（设置可关）
+        // FileLoaded 时 dwidth 可能还没就绪，延迟再适配两次，确保真正生效
+        foreach (int ms in new[] { 350, 900 })
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            t.Tick += (_, _) => { t.Stop(); FitWindowToVideo(); };
+            t.Start();
+        }
         StartThumbPregeneration(); // 后台预生成全片缩略图，悬停秒显
         if (_s.ResumePosition && _currentIndex >= 0 &&
             _s.ResumePositions.TryGetValue(_playlist[_currentIndex].Path, out double pos) &&
@@ -710,6 +717,18 @@ public partial class MainWindow : Window
             SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002); // 持续 + 系统 + 显示
         else
             SetThreadExecutionState(0x80000000); // 暂停/关闭开关时释放
+        if (_refreshCount % 4 == 2 && _s.FitWindowToVideo && !_fullscreen && !_borderless &&
+            WindowState == WindowState.Normal && _host.ActualHeight > 0)
+        {
+            // 工具栏换行等布局变化后画面框比例偏了就再适配，黑边不残留
+            double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
+            if (dw > 0 && dh > 0)
+            {
+                if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
+                double want = dw / dh, have = _host.ActualWidth / _host.ActualHeight;
+                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo();
+            }
+        }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
         if (_tabOverlay && _refreshCount % 4 == 0) _mpv.ShowOverlayText(BuildMediaInfoText());
     }
@@ -1301,10 +1320,12 @@ public partial class MainWindow : Window
     // 窄到放不下时右组换到第二行仍靠右，不遮挡、不溢出到播放列表下方
     private void OnBottomBarSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = e.NewSize.Width < 680;
+        bool narrow = e.NewSize.Width < 720; // 竖屏窄窗口工具栏变两行
         Grid.SetRow(ToolbarRight, narrow ? 1 : 0);
         Grid.SetColumn(ToolbarRight, narrow ? 0 : 2);
         Grid.SetColumnSpan(ToolbarRight, narrow ? 3 : 1);
+        // 两行时右组左边缘与左组对齐，整齐不错位；一行时右组靠右对齐分界线
+        ToolbarRight.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         ToolbarRight.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(0);
     }
 
@@ -1557,7 +1578,7 @@ public partial class MainWindow : Window
         else ExitFullScreenCore();
     }
 
-    // 无边框（右键双击）：不是全屏。窗口不放大不缩小画面——外框收缩到当前视频画面
+    // 无边框（中键单击）：不是全屏。窗口不放大不缩小画面——外框收缩到当前视频画面
     // 所在矩形，只去掉标题栏/工具栏/播放列表等所有框框，画面大小位置完全不变。
     private Rect _borderlessPrevBounds;
     private WindowState _borderlessPrevState;
@@ -1820,6 +1841,7 @@ public partial class MainWindow : Window
         };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
+        ThemeHelper.HideWindowIcon(win); // 所有窗口不放图标
         // 两列并排：左标签 左值 右标签 右值，四列对齐
         var grid = new Grid { Margin = new Thickness(16) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
@@ -2010,8 +2032,8 @@ public partial class MainWindow : Window
         double videoH = videoW / aspect;
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = videoW + chromeW, newH = videoH + chromeH;
-        if (Math.Abs(newW - Width) < 2 && Math.Abs(newH - Height) < 2) return;
         MinWidth = 360; MinHeight = 300; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
+        if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
         double cx = Left + Width / 2, cy = Top + Height / 2;
         Width = newW; Height = newH;
         Left = Math.Clamp(cx - newW / 2, work.Left, Math.Max(work.Left, work.Right - newW));
@@ -2035,7 +2057,7 @@ public partial class MainWindow : Window
         var now = DateTime.Now;
         // 按钮消息多路到达时宿主/子窗坐标(lParam)可能不同，去重不能带坐标；
         // 50ms 内同类按钮消息只处理一次（真人不可能 50ms 内重复按下）
-        bool isButton = msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020B;
+        bool isButton = msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x0207 or 0x0208 or 0x020B;
         if (isButton && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
             (now - _lastMouseAt).TotalMilliseconds < 50) return;
         if (!isButton && msg != 0x0200 && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
@@ -2098,7 +2120,7 @@ public partial class MainWindow : Window
                     };
                     _clickTimer.Start();
                     break;
-                case 0x0203: // 左键双击（左双击=全屏，与右键无边框严格区分）
+                case 0x0203: // 左键双击（左双击=全屏，与中键无边框严格区分）
                     if ((DateTime.Now - _lastDoubleAt).TotalMilliseconds < 500) break;
                     _lastDoubleAt = DateTime.Now;
                     _lastLeftUpAt = DateTime.MinValue;
@@ -2109,7 +2131,7 @@ public partial class MainWindow : Window
                 case 0x0204: // 右键按下：无反应；若菜单已开，标记第二次按下
                     if (_rightMenuOpen) _rightSecondPress = true;
                     break;
-                case 0x0205: // 右键松开：第一次出菜单，第二次进无边框
+                case 0x0205: // 右键松开：第一次出菜单，第二次关闭菜单（不再进无边框）
                     if (_rightSecondPress)
                     {
                         _rightSecondPress = false;
@@ -2126,7 +2148,7 @@ public partial class MainWindow : Window
                         menu.PlacementTarget = this;
                         menu.Placement = PlacementMode.MousePoint;
                         menu.Closed += (_, _) => { _rightMenuOpen = false; _rightSecondPress = false; };
-                        // 菜单打开时右键被菜单捕获：在菜单上再右键松开 = 关菜单进无边框
+                        // 菜单打开时右键被菜单捕获：在菜单上再右键松开 = 关闭菜单
                         menu.PreviewMouseRightButtonUp += (_, ev) =>
                         {
                             ev.Handled = true;
@@ -2136,6 +2158,10 @@ public partial class MainWindow : Window
                         menu.IsOpen = true;
                         _rightMenuOpen = true;
                     }
+                    break;
+                case 0x0208: // 中键松开：单击进/退无边框（设置可改）
+                    Keyboard.Focus(this);
+                    DoMouseAction(_s.MouseMiddleClick);
                     break;
                 case 0x020A: // 滚轮
                     int delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
@@ -2166,7 +2192,7 @@ public partial class MainWindow : Window
         {
             case "暂停/播放": TogglePause(); break;
             case "全屏播放": ToggleFullscreen(); break;
-            case "无边框（只展示视频）": EnterBorderless(); break;
+            case "无边框（只展示视频）": if (_borderless) ExitBorderless(); else EnterBorderless(); break;
             case "静音": _mpv.SetBool("mute", !_mpv.GetBool("mute")); break;
             case "上一个视频": PlayIndex(_currentIndex - 1); break;
             case "下一个视频": PlayIndex(_currentIndex + 1); break;
