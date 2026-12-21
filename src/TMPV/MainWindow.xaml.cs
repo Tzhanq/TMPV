@@ -1262,7 +1262,7 @@ public partial class MainWindow : Window
     // 旧做法每 tick 往 Application.Resources 塞 10 个新冻结刷子，整棵
     // 视觉树（主窗+设置窗 Viewbox）全部失效重排重绘，再加写盘 Save，
     // 拖一次保存后再拖就拖不动。原地改 Color 只重绘用到该刷子的表面。
-    private readonly Dictionary<string, SolidColorBrush> _frameBrushes = new();
+    private static readonly Dictionary<string, SolidColorBrush> _frameBrushes = new(); // 全窗口共用一份，避免多窗口互相替换资源
     private readonly Dictionary<string, Color> _staticBrushColors = new();
     private bool? _lastDark; private bool? _lastRounded; private bool? _lastTransparent;
     private (Color, Color, Color, Color)? _lastHostColors;
@@ -1271,11 +1271,13 @@ public partial class MainWindow : Window
         $"{ThemeHelper.IsDark(_s)}|{_s.AccentColor}|{Math.Clamp(_s.FrameOpacity, 0.2, 1.0):0.###}|{_s.BackgroundImage}|{_s.UiStyle}";
     private void SetFrameBrush(string key, Color color)
     {
-        if (_frameBrushes.TryGetValue(key, out var brush))
+        if (_frameBrushes.TryGetValue(key, out var brush) && !brush.IsFrozen)
         {
             if (brush.Color != color) brush.Color = color; // 原地改 alpha，不换资源
             return;
         }
+        // 刷子被 WPF 冻结（跨窗口/弹窗共用时会冻结）后只读，
+        // 原地改 Color 会报“无法在只读对象上设置属性”——换新刷子顶替。
         brush = new SolidColorBrush(color); // 不冻结：透明度要原地改；同 UI 线程创建共用安全
         _frameBrushes[key] = brush;
         Application.Current.Resources[key] = brush;
@@ -1290,7 +1292,7 @@ public partial class MainWindow : Window
     // GlassFrameThickness（每次设都触发 DWM 外框重算=滑杆卡顿之一）
     private void ApplyGlassAndBackground(bool transparent, double frameOpacity, Color bg)
     {
-        if (_bgImageBrush != null) _bgImageBrush.Opacity = frameOpacity;
+        if (_bgImageBrush != null && !_bgImageBrush.IsFrozen) _bgImageBrush.Opacity = frameOpacity;
         if (_lastTransparent == transparent) return;
         _lastTransparent = transparent;
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
