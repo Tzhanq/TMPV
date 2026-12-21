@@ -93,6 +93,11 @@ public sealed class MpvHost : HwndHost
         if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
     }
 
+    public void RefreshEmpty()
+    {
+        if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
+    }
+
     public void SetEmpty(string title, string sub)
     {
         _emptyTitle = title; _emptySub = sub; ShowEmpty = true;
@@ -189,7 +194,7 @@ public sealed class MpvHost : HwndHost
         FrameRect(hdc, ref btn, accentBrush);
         DeleteObject(accentBrush);
         SetTextColor(hdc, _text);
-        DrawTextW(hdc, "添加文件", -1, ref btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L.T("添加文件"), -1, ref btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(hdc, old);
         DeleteObject(titleFont);
         DeleteObject(subFont);
@@ -274,7 +279,7 @@ public partial class MainWindow : Window
     private void UpdatePlayModeIcon()
     {
         PlayModeIcon.Data = Geometry.Parse(PlayModeGeometry(_s.PlayMode));
-        BtnPlayMode.ToolTip = $"播放模式：{_s.PlayMode} R";
+        BtnPlayMode.ToolTip = L.Prompt($"播放模式：{_s.PlayMode} R").Replace(_s.PlayMode, L.T(_s.PlayMode));
     }
     private void SetPlayMode(string mode)
     {
@@ -320,6 +325,7 @@ public partial class MainWindow : Window
         ApplyTheme();
         UpdatePlayModeIcon();
         UpdateTooltips();
+        ApplyLanguage();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
         TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 100)).ToString();
         if (_s.WindowPosition == "恢复上次位置" &&
@@ -354,18 +360,18 @@ public partial class MainWindow : Window
             : "";
     private void UpdateTooltips()
     {
-        BtnPrev.ToolTip = $"上一个视频 {ShortcutText("上一首")}";
-        BtnPlay.ToolTip = $"播放 / 暂停 {ShortcutText("播放/暂停")}";
-        BtnNext.ToolTip = $"下一个视频 {ShortcutText("下一首")}";
-        BtnFrameBack.ToolTip = $"上一帧 {ShortcutText("上一帧")}";
-        BtnFrameStep.ToolTip = $"下一帧 {ShortcutText("下一帧")}";
-        BtnAb.ToolTip = $"AB 点循环 {ShortcutText("AB点循环")}";
-        BtnSubtitle.ToolTip = $"字幕 {ShortcutText("字幕")}";
-        BtnAudio.ToolTip = $"音轨 {ShortcutText("音轨")}";
-        BtnSpeed.ToolTip = $"倍速 {ShortcutText("倍速面板")}";
-        BtnVolume.ToolTip = $"音量 {ShortcutText("音量增大")}/{ShortcutText("音量减小")}";
-        BtnMedia.ToolTip = $"媒体详情 {ShortcutText("媒体信息")}";
-        BtnFullscreen.ToolTip = $"全屏 {ShortcutText("全屏")}";
+        BtnPrev.ToolTip = $"{L.T("上一个视频")} {ShortcutText("上一首")}";
+        BtnPlay.ToolTip = $"{L.T("播放 / 暂停")} {ShortcutText("播放/暂停")}";
+        BtnNext.ToolTip = $"{L.T("下一个视频")} {ShortcutText("下一首")}";
+        BtnFrameBack.ToolTip = $"{L.T("上一帧")} {ShortcutText("上一帧")}";
+        BtnFrameStep.ToolTip = $"{L.T("下一帧")} {ShortcutText("下一帧")}";
+        BtnAb.ToolTip = $"{L.T("AB 点循环")} {ShortcutText("AB点循环")}";
+        BtnSubtitle.ToolTip = $"{L.T("字幕")} {ShortcutText("字幕")}";
+        BtnAudio.ToolTip = $"{L.T("音轨")} {ShortcutText("音轨")}";
+        BtnSpeed.ToolTip = $"{L.T("倍速")} {ShortcutText("倍速面板")}";
+        BtnVolume.ToolTip = $"{L.T("音量")} {ShortcutText("音量增大")}/{ShortcutText("音量减小")}";
+        BtnMedia.ToolTip = $"{L.T("媒体详情")} {ShortcutText("媒体信息")}";
+        BtnFullscreen.ToolTip = $"{L.T("全屏")} {ShortcutText("全屏")}";
         UpdatePlayModeIcon();
     }
 
@@ -573,7 +579,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowState(string title, string sub) => _host.SetEmpty(title, sub);
+    private string _stateTitle = "暂无播放内容";
+    private string _stateSub = "将视频文件或文件夹拖入窗口，或点击下方按钮添加";
+    private void ShowState(string title, string sub)
+    {
+        _stateTitle = title; _stateSub = sub;
+        _host.SetEmpty(L.T(title), L.Prompt(sub));
+    }
 
     private void SaveResume()
     {
@@ -609,7 +621,7 @@ public partial class MainWindow : Window
             int w = (int)_mpv.GetDouble("video-params/w"), h = (int)_mpv.GetDouble("video-params/h");
             string hw = _mpv.GetString("hwdec-current") ?? "";
             string res = w > 0
-                ? $"{w}×{h} · {(string.IsNullOrEmpty(hw) || hw == "no" ? "软解" : "硬解 " + hw)}"
+                ? $"{w}×{h} · {(string.IsNullOrEmpty(hw) || hw == "no" ? L.T("软解") : L.T("硬解") + " " + hw)}"
                 : "";
             if (res != _lastResolution) { _lastResolution = res; TxtResolution.Text = res; }
         }
@@ -647,7 +659,7 @@ public partial class MainWindow : Window
 
     private void Prompt(string text)
     {
-        if (_s.KeyboardPrompt) _mpv.ShowOsd(text);
+        if (_s.KeyboardPrompt) _mpv.ShowOsd(L.Prompt(text));
     }
 
     // ---------- 工具栏 ----------
@@ -694,7 +706,7 @@ public partial class MainWindow : Window
     private static MenuItem Item(string header, Action action, bool isChecked = false, string? gesture = null,
         string? iconGeometry = null)
     {
-        var item = new MenuItem { Header = header, IsChecked = isChecked, InputGestureText = gesture ?? "" };
+        var item = new MenuItem { Header = L.T(header), IsChecked = isChecked, InputGestureText = gesture ?? "" };
         if (iconGeometry != null)
         {
             var icon = new System.Windows.Shapes.Path
@@ -753,7 +765,7 @@ public partial class MainWindow : Window
         items.Add(new Separator());
         items.Add(Item("加载外挂字幕…", () =>
         {
-            var dlg = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*" };
+            var dlg = new OpenFileDialog { Filter = L.T("字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*") };
             if (dlg.ShowDialog() == true)
                 _mpv.Command("sub-add", dlg.FileName, "select");
         }));
@@ -765,7 +777,7 @@ public partial class MainWindow : Window
         var items = Tracks("audio")
             .Select(t => Item(t.Label, () => _mpv.SetString("aid", t.Id.ToString()), t.Selected))
             .ToArray();
-        if (items.Length == 0) items = new[] { new MenuItem { Header = "无音轨", IsEnabled = false } };
+        if (items.Length == 0) items = new[] { new MenuItem { Header = L.T("无音轨"), IsEnabled = false } };
         ShowMenu(Menu(items), (UIElement)sender);
     }
 
@@ -795,7 +807,7 @@ public partial class MainWindow : Window
     private UIElement SpeedColumn(string title, double[] values, double current, Action<double> pick, int col)
     {
         var panel = new StackPanel { Margin = new Thickness(8) };
-        panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold,
+        panel.Children.Add(new TextBlock { Text = L.T(title), FontWeight = FontWeights.Bold,
             HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) });
         foreach (double v in values)
         {
@@ -1047,13 +1059,13 @@ public partial class MainWindow : Window
     // ---------- 顶栏 ----------
     private void OnMainMenu(object sender, RoutedEventArgs e)
     {
-        var recent = new MenuItem { Header = "最近播放" };
+        var recent = new MenuItem { Header = L.T("最近播放") };
         foreach (string f in _s.RecentEnabled ? _s.RecentFiles.Take(15) : Enumerable.Empty<string>())
         {
             string captured = f;
             recent.Items.Add(Item(Path.GetFileName(f), () => OpenPaths(new[] { captured })));
         }
-        if (recent.Items.Count == 0) recent.Items.Add(new MenuItem { Header = "（无）", IsEnabled = false });
+        if (recent.Items.Count == 0) recent.Items.Add(new MenuItem { Header = L.T("（无）"), IsEnabled = false });
         var menu = Menu(
             Item("添加文件", () => OnAddFiles(sender, e), gesture: ShortcutText("添加文件")),
             Item("打开文件夹", () => OnOpenFolder(sender, e), gesture: ShortcutText("打开文件夹")),
@@ -1070,6 +1082,50 @@ public partial class MainWindow : Window
         _s.ThemeMode = _s.ThemeMode == "夜晚" ? "白天" : "夜晚";
         _s.Save();
         ApplyTheme();
+    }
+
+    /// <summary>语言即时切换：静态 XAML 文字按原始中文翻译，提示/状态/模式同步；所有窗口调用。</summary>
+    internal void ApplyLanguage()
+    {
+        L.Set(_s.Language);
+        TranslateTree(this);
+        UpdateTooltips();
+        UpdatePlayModeIcon();
+        if (_host.ShowEmpty) _host.SetEmpty(L.T(_stateTitle), L.Prompt(_stateSub));
+        if (_tabOverlay && _mpvReady) _mpv.ShowOverlayText(BuildMediaInfoText());
+    }
+
+    private readonly Dictionary<Button, string> _tipOriginals = new();
+    private void TranslateTree(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            // 动态文字（文件名/路径/时间/音量/分辨率）不翻译、不缓存
+            bool dynamicText = child is FrameworkElement fe &&
+                fe.Name is "TxtTitle" or "TxtResolution" or "TxtCurrent" or "TxtVolume";
+            if (child is TextBlock tb && tb.Text.Length > 0 && !dynamicText &&
+                tb.GetBindingExpression(TextBlock.TextProperty) == null)
+            {
+                if (tb.Tag is not string orig) { orig = tb.Text; tb.Tag = orig; }
+                tb.Text = L.T(orig);
+            }
+            if (child is Button btn)
+            {
+                if (btn.Content is string content && btn.Name is not ("BtnSpeed" or "BtnDuration"))
+                {
+                    if (btn.Tag is not string orig) { orig = content; btn.Tag = orig; }
+                    btn.Content = L.T(orig);
+                }
+                if (btn.ToolTip is string tip)
+                {
+                    if (!_tipOriginals.TryGetValue(btn, out var origTip))
+                        _tipOriginals[btn] = origTip = tip;
+                    btn.ToolTip = L.T(origTip);
+                }
+            }
+            TranslateTree(child);
+        }
     }
 
     internal void ApplyTheme()
@@ -1120,8 +1176,11 @@ public partial class MainWindow : Window
         var win = new SettingsWindow(this) { Owner = this };
         win.ShowDialog();
         ApplyTheme();
+        foreach (Window w in Application.Current.Windows)
+            if (w is MainWindow mw) mw.ApplyLanguage();
         UpdatePlayModeIcon();
         UpdateTooltips();
+        ApplyLanguage();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
         if (_mpvReady)
         {
@@ -1154,16 +1213,16 @@ public partial class MainWindow : Window
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnClose(object sender, RoutedEventArgs e) => Close();
 
-    private void ShowAbout() => Dialogs.Show(this, "关于 TMPV",
-        "TMPV · 版本 1.0 · 基于 MPV 的定制播放器\n" +
-        "实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500\n" +
-        "基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。");
+    private void ShowAbout() => Dialogs.Show(this, L.T("关于 TMPV"),
+        L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器") + "\n" +
+        L.T("实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500") + "\n" +
+        L.T("基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。"));
 
     // ---------- 播放列表 ----------
     private void OnAddFiles(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog { Multiselect = true,
-            Filter = "视频|*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.ts;*.mpg;*.mpeg;*.rmvb|所有文件|*.*" };
+            Filter = L.T("视频|*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.ts;*.mpg;*.mpeg;*.rmvb|所有文件|*.*") };
         if (dlg.ShowDialog() == true) OpenPaths(dlg.FileNames);
     }
 
@@ -1175,8 +1234,8 @@ public partial class MainWindow : Window
 
     private void OnClearPlaylist(object sender, RoutedEventArgs e)
     {
-        if (!Dialogs.Confirm(this, "清空播放列表",
-                "清空播放列表？列表中的视频将被移除，文件本身不会被删除。")) return;
+        if (!Dialogs.Confirm(this, L.T("清空播放列表"),
+                L.T("清空播放列表？列表中的视频将被移除，文件本身不会被删除。"))) return;
         _playlist.Clear();
         _currentIndex = -1;
         _probeGeneration++;
@@ -1401,22 +1460,22 @@ public partial class MainWindow : Window
         double outBitrate = _mpv.GetDouble("video-bitrate"); // 实时值，数字原地变
         string Mbps(double b) => b > 0 ? $"{b / 1_000_000:0.0} Mbps" : "—";
         return string.Join("\n",
-            "文件",
-            $"文件  {path}",
-            $"大小  {(fi != null ? $"{fi.Length / 1024.0 / 1024:0.0} MB" : "—")}    容器  {F("file-format")}",
-            $"时长  {FormatTime(_mpv.GetDouble("duration"))}    文件修改时间  {(fi != null ? fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—")}",
-            "视频输入信息",
-            $"分辨率  {(int)_mpv.GetDouble("video-params/w")}×{(int)_mpv.GetDouble("video-params/h")}    视频编码  {F("video-codec")}",
-            $"像素格式  {F("video-params/pixelformat")}    色彩/动态范围  {F("video-params/primaries")} / {F("video-params/gamma")}",
-            $"帧率  {_mpv.GetDouble("container-fps"):0.##} fps    视频码率  {Mbps(inBitrate)}",
-            "视频输出信息",
-            $"分辨率  {(int)_mpv.GetDouble("dwidth")}×{(int)_mpv.GetDouble("dheight")}    视频编码  {F("video-codec")}",
-            $"像素格式  {F("video-params/pixelformat")}    色彩/动态范围  {F("video-params/primaries")} / {F("video-params/gamma")}",
-            $"帧率  {_mpv.GetDouble("estimated-vf-fps"):0.0} fps    视频码率  {Mbps(outBitrate)}",
-            $"解码器  {(F("hwdec-current") == "no" ? "软解" : "硬解 " + F("hwdec-current"))}    丢帧  {(int)_mpv.GetDouble("frame-drop-count")}",
-            "音频与字幕",
-            $"音频编码  {F("audio-codec")}    音轨  {string.Join(" / ", Tracks("audio").Select(t => t.Label))}",
-            $"字幕轨  {string.Join(" / ", Tracks("sub").Select(t => t.Label))}");
+            L.T("文件"),
+            $"{L.T("文件")}  {path}",
+            $"{L.T("大小")}  {(fi != null ? $"{fi.Length / 1024.0 / 1024:0.0} MB" : "—")}    {L.T("容器")}  {F("file-format")}",
+            $"{L.T("时长")}  {FormatTime(_mpv.GetDouble("duration"))}    {L.T("文件修改时间")}  {(fi != null ? fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—")}",
+            L.T("视频输入信息"),
+            $"{L.T("分辨率")}  {(int)_mpv.GetDouble("video-params/w")}×{(int)_mpv.GetDouble("video-params/h")}    {L.T("视频编码")}  {F("video-codec")}",
+            $"{L.T("像素格式")}  {F("video-params/pixelformat")}    {L.T("色彩/动态范围")}  {F("video-params/primaries")} / {F("video-params/gamma")}",
+            $"{L.T("帧率")}  {_mpv.GetDouble("container-fps"):0.##} fps    {L.T("视频码率")}  {Mbps(inBitrate)}",
+            L.T("视频输出信息"),
+            $"{L.T("分辨率")}  {(int)_mpv.GetDouble("dwidth")}×{(int)_mpv.GetDouble("dheight")}    {L.T("视频编码")}  {F("video-codec")}",
+            $"{L.T("像素格式")}  {F("video-params/pixelformat")}    {L.T("色彩/动态范围")}  {F("video-params/primaries")} / {F("video-params/gamma")}",
+            $"{L.T("帧率")}  {_mpv.GetDouble("estimated-vf-fps"):0.0} fps    {L.T("视频码率")}  {Mbps(outBitrate)}",
+            $"{L.T("解码器")}  {(F("hwdec-current") == "no" ? L.T("软解") : L.T("硬解") + " " + F("hwdec-current"))}    {L.T("丢帧")}  {(int)_mpv.GetDouble("frame-drop-count")}",
+            L.T("音频与字幕"),
+            $"{L.T("音频编码")}  {F("audio-codec")}    {L.T("音轨")}  {string.Join(" / ", Tracks("audio").Select(t => t.Label))}",
+            $"{L.T("字幕轨")}  {string.Join(" / ", Tracks("sub").Select(t => t.Label))}");
     }
 
     private void ToggleTabOverlay()
@@ -1435,29 +1494,29 @@ public partial class MainWindow : Window
             _mpv.GetDouble(w) > 0 ? $"{(int)_mpv.GetDouble(w)}×{(int)_mpv.GetDouble(h)}" : "—";
         return new()
         {
-            ("文件", "文件", () => path),
-            ("文件", "大小", () => File.Exists(path) ? $"{new FileInfo(path).Length / 1024.0 / 1024:0.0} MB" : "—"),
-            ("文件", "容器", () => F("file-format")),
-            ("文件", "时长", () => FormatTime(_mpv.GetDouble("duration"))),
-            ("文件", "文件修改时间", () => File.Exists(path) ? new FileInfo(path).LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—"),
-            ("视频输入信息", "分辨率", () => Res("video-params/w", "video-params/h")),
-            ("视频输入信息", "视频编码", () => F("video-codec")),
-            ("视频输入信息", "像素格式", () => F("video-params/pixelformat")),
-            ("视频输入信息", "色彩 / 动态范围", () => $"{F("video-params/primaries")} / {F("video-params/gamma")}"),
-            ("视频输入信息", "帧率", () => _mpv.GetDouble("container-fps") > 0 ? $"{_mpv.GetDouble("container-fps"):0.##} fps" : "—"),
-            ("视频输入信息", "视频码率", () => File.Exists(path) && _mpv.GetDouble("duration") > 0
+            (L.T("文件"), L.T("文件"), () => path),
+            (L.T("文件"), L.T("大小"), () => File.Exists(path) ? $"{new FileInfo(path).Length / 1024.0 / 1024:0.0} MB" : "—"),
+            (L.T("文件"), L.T("容器"), () => F("file-format")),
+            (L.T("文件"), L.T("时长"), () => FormatTime(_mpv.GetDouble("duration"))),
+            (L.T("文件"), L.T("文件修改时间"), () => File.Exists(path) ? new FileInfo(path).LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—"),
+            (L.T("视频输入信息"), L.T("分辨率"), () => Res("video-params/w", "video-params/h")),
+            (L.T("视频输入信息"), L.T("视频编码"), () => F("video-codec")),
+            (L.T("视频输入信息"), L.T("像素格式"), () => F("video-params/pixelformat")),
+            (L.T("视频输入信息"), "色彩 / 动态范围", () => $"{F("video-params/primaries")} / {F("video-params/gamma")}"),
+            (L.T("视频输入信息"), L.T("帧率"), () => _mpv.GetDouble("container-fps") > 0 ? $"{_mpv.GetDouble("container-fps"):0.##} fps" : "—"),
+            (L.T("视频输入信息"), L.T("视频码率"), () => File.Exists(path) && _mpv.GetDouble("duration") > 0
                 ? Mbps(new FileInfo(path).Length * 8.0 / _mpv.GetDouble("duration")) : "—"),
-            ("视频输出信息", "分辨率", () => Res("dwidth", "dheight")),
-            ("视频输出信息", "视频编码", () => F("video-codec")),
-            ("视频输出信息", "像素格式", () => F("video-params/pixelformat")),
-            ("视频输出信息", "色彩 / 动态范围", () => $"{F("video-params/primaries")} / {F("video-params/gamma")}"),
-            ("视频输出信息", "帧率", () => _mpv.GetDouble("estimated-vf-fps") > 0 ? $"{_mpv.GetDouble("estimated-vf-fps"):0.0} fps" : "—"),
-            ("视频输出信息", "视频码率", () => Mbps(_mpv.GetDouble("video-bitrate"))),
-            ("视频输出信息", "解码器", () => F("hwdec-current") == "no" ? "软解" : "硬解 " + F("hwdec-current")),
-            ("视频输出信息", "丢帧", () => ((int)_mpv.GetDouble("frame-drop-count")).ToString()),
-            ("音频与字幕", "音频编码", () => F("audio-codec")),
-            ("音频与字幕", "音轨", () => string.Join(" / ", Tracks("audio").Select(t => t.Label)) is { Length: > 0 } a ? a : "—"),
-            ("音频与字幕", "字幕轨", () => string.Join(" / ", Tracks("sub").Select(t => t.Label)) is { Length: > 0 } a ? a : "—"),
+            (L.T("视频输出信息"), L.T("分辨率"), () => Res("dwidth", "dheight")),
+            (L.T("视频输出信息"), L.T("视频编码"), () => F("video-codec")),
+            (L.T("视频输出信息"), L.T("像素格式"), () => F("video-params/pixelformat")),
+            (L.T("视频输出信息"), "色彩 / 动态范围", () => $"{F("video-params/primaries")} / {F("video-params/gamma")}"),
+            (L.T("视频输出信息"), L.T("帧率"), () => _mpv.GetDouble("estimated-vf-fps") > 0 ? $"{_mpv.GetDouble("estimated-vf-fps"):0.0} fps" : "—"),
+            (L.T("视频输出信息"), L.T("视频码率"), () => Mbps(_mpv.GetDouble("video-bitrate"))),
+            (L.T("视频输出信息"), L.T("解码器"), () => F("hwdec-current") == "no" ? L.T("软解") : L.T("硬解") + " " + F("hwdec-current")),
+            (L.T("视频输出信息"), L.T("丢帧"), () => ((int)_mpv.GetDouble("frame-drop-count")).ToString()),
+            (L.T("音频与字幕"), L.T("音频编码"), () => F("audio-codec")),
+            (L.T("音频与字幕"), L.T("音轨"), () => string.Join(" / ", Tracks("audio").Select(t => t.Label)) is { Length: > 0 } a ? a : "—"),
+            (L.T("音频与字幕"), L.T("字幕轨"), () => string.Join(" / ", Tracks("sub").Select(t => t.Label)) is { Length: > 0 } a ? a : "—"),
         };
     }
 
@@ -1465,7 +1524,7 @@ public partial class MainWindow : Window
     {
         var win = new Window
         {
-            Title = "媒体详情", Width = 680, Height = 540, Owner = this, Icon = IconHelper.Create(),
+            Title = L.T("媒体详情"), Width = 680, Height = 540, Owner = this, Icon = IconHelper.Create(),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
@@ -1488,7 +1547,7 @@ public partial class MainWindow : Window
             {
                 lastGroup = f.Group;
                 AddRow();
-                var head = new TextBlock { Text = f.Group, FontWeight = FontWeights.Bold,
+                var head = new TextBlock { Text = L.T(f.Group), FontWeight = FontWeights.Bold,
                     Margin = new Thickness(0, row == 0 ? 0 : 14, 0, 6) };
                 head.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
                 Grid.SetRow(head, row); Grid.SetColumnSpan(head, 4);
@@ -1500,16 +1559,16 @@ public partial class MainWindow : Window
             for (int col = 0; col < 2 && i < fields.Count && fields[i].Group == lastGroup; col++, i++)
             {
                 var field = fields[i];
-                var label = new TextBlock { Text = field.Label, Margin = new Thickness(0, 3, 8, 3) };
+                var label = new TextBlock { Text = L.T(field.Label), Margin = new Thickness(0, 3, 8, 3) };
                 label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
                 var value = new TextBlock { Text = field.Value(), Margin = new Thickness(0, 3, 16, 3),
                     TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = field.Value() };
                 Grid.SetRow(label, row); Grid.SetColumn(label, col * 2);
                 Grid.SetRow(value, row); Grid.SetColumn(value, col * 2 + 1);
-                if (field.Label == "文件") Grid.SetColumnSpan(value, 3);
+                if (field.Label is "文件" or "File") Grid.SetColumnSpan(value, 3);
                 grid.Children.Add(label); grid.Children.Add(value);
                 valueBlocks.Add((value, field.Value));
-                if (field.Label == "文件") { i++; break; }
+                if (field.Label is "文件" or "File") { i++; break; }
             }
             row++;
         }
@@ -1528,24 +1587,24 @@ public partial class MainWindow : Window
     // ---------- 右键菜单（级数不限） ----------
     private ContextMenu BuildVideoMenu()
     {
-        var subtitle = new MenuItem { Header = "字幕" };
+        var subtitle = new MenuItem { Header = L.T("字幕") };
         subtitle.Items.Add(Item("关闭字幕", () => _mpv.SetString("sid", "no")));
         foreach (var t in Tracks("sub"))
             subtitle.Items.Add(Item(t.Label, () => _mpv.SetString("sid", t.Id.ToString()), t.Selected));
         subtitle.Items.Add(Item("加载外挂字幕…", () =>
         {
-            var dlg = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*" };
+            var dlg = new OpenFileDialog { Filter = L.T("字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*") };
             if (dlg.ShowDialog() == true) _mpv.Command("sub-add", dlg.FileName, "select");
         }));
 
-        var audio = new MenuItem { Header = "音轨" };
+        var audio = new MenuItem { Header = L.T("音轨") };
         foreach (var t in Tracks("audio"))
             audio.Items.Add(Item(t.Label, () => _mpv.SetString("aid", t.Id.ToString()), t.Selected));
 
         var speed = Item("倍速", () => OnSpeedPanel(this, new RoutedEventArgs()),
             gesture: ShortcutText("倍速面板"));
 
-        var mode = new MenuItem { Header = "播放模式" };
+        var mode = new MenuItem { Header = L.T("播放模式") };
         foreach (string m in PlayModes)
         {
             string captured = m;
@@ -1553,7 +1612,7 @@ public partial class MainWindow : Window
                 iconGeometry: PlayModeGeometry(m)));
         }
 
-        var chapters = new MenuItem { Header = "章节" };
+        var chapters = new MenuItem { Header = L.T("章节") };
         var chapterJson = _mpv.GetJson("chapter-list");
         if (chapterJson != null && chapterJson.Value.GetArrayLength() > 0)
         {
@@ -1561,13 +1620,13 @@ public partial class MainWindow : Window
             foreach (var ch in chapterJson.Value.EnumerateArray())
             {
                 int index = i++;
-                string title = ch.TryGetProperty("title", out var t) ? t.GetString() ?? $"章节 {index + 1}" : $"章节 {index + 1}";
+                string title = ch.TryGetProperty("title", out var t) ? t.GetString() ?? $"{L.T("章节")} {index + 1}" : $"{L.T("章节")} {index + 1}";
                 chapters.Items.Add(Item(title, () => _mpv.SetString("chapter", index.ToString())));
             }
         }
-        else chapters.Items.Add(new MenuItem { Header = "（此文件无章节）", IsEnabled = false });
+        else chapters.Items.Add(new MenuItem { Header = L.T("（此文件无章节）"), IsEnabled = false });
 
-        var aspect = new MenuItem { Header = "画面比例与裁切" };
+        var aspect = new MenuItem { Header = L.T("画面比例与裁切") };
         foreach (var (label, value) in new[]
                  { ("原始比例", "-1"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9") })
         {
@@ -1582,23 +1641,23 @@ public partial class MainWindow : Window
         aspect.Items.Add(Item("铺满裁切", () => _mpv.SetDouble("panscan", 1)));
         aspect.Items.Add(Item("拉伸铺满", () => { _mpv.SetString("video-aspect-override", "-1"); _mpv.SetString("keepaspect", "no"); }));
 
-        var rotate = new MenuItem { Header = "旋转画面" };
+        var rotate = new MenuItem { Header = L.T("旋转画面") };
         rotate.Items.Add(Item("顺时针旋转 90°", () => SetRotate(_rotate + 90), gesture: ShortcutText("旋转画面")));
         rotate.Items.Add(Item("逆时针旋转 90°", () => SetRotate(_rotate - 90)));
         rotate.Items.Add(Item("旋转 180°", () => SetRotate(_rotate + 180)));
         rotate.Items.Add(Item("恢复正常", () => SetRotate(0)));
 
-        var delay = new MenuItem { Header = "字幕/音频延迟" };
+        var delay = new MenuItem { Header = L.T("字幕/音频延迟") };
         foreach (double d in new[] { -0.5, 0.0, 0.5 })
         {
             double captured = d;
-            delay.Items.Add(Item($"字幕延迟 {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("sub-delay", captured)));
-            delay.Items.Add(Item($"音频延迟 {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("audio-delay", captured)));
+            delay.Items.Add(Item($"{L.T("字幕延迟")} {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("sub-delay", captured)));
+            delay.Items.Add(Item($"{L.T("音频延迟")} {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("audio-delay", captured)));
         }
 
-        var recent = new MenuItem { Header = "最近播放" };
+        var recent = new MenuItem { Header = L.T("最近播放") };
         if (!_s.RecentEnabled || _s.RecentFiles.Count == 0)
-            recent.Items.Add(new MenuItem { Header = "（无）", IsEnabled = false });
+            recent.Items.Add(new MenuItem { Header = L.T("（无）"), IsEnabled = false });
         else
         {
             foreach (string f in _s.RecentFiles.Take(15))
