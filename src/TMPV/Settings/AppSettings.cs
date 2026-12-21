@@ -15,6 +15,7 @@ public sealed class AppSettings
     public string BackgroundImage { get; set; } = "";
     public string UiStyle { get; set; } = "Win11圆角";   // Win11圆角 / Win10方角
     public string WindowPosition { get; set; } = "绝对居中";
+    public double FrameOpacity { get; set; } = 1.0; // 边框透明度 0.2-1，1=不透明，视频画面不受影响
     public double LastWindowLeft { get; set; } = double.NaN;
     public double LastWindowTop { get; set; } = double.NaN;
 
