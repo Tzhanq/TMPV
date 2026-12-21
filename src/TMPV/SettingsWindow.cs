@@ -98,11 +98,14 @@ public sealed class SettingsWindow : Window
     {
         _page = page;
         foreach (var b in _navButtons)
-            b.Background = (string)b.Content == page
+        {
+            bool selected = (string)b.Content == page;
+            b.Background = selected
                 ? (Brush)Application.Current.Resources["HoverBrush"] : Brushes.Transparent;
-            b.Foreground = (string)b.Content == page
+            b.Foreground = selected
                 ? (Brush)Application.Current.Resources["AccentBrush"]
                 : (Brush)Application.Current.Resources["TextBrush"];
+        }
         _content.Children.Clear();
         switch (page)
         {
