@@ -220,7 +220,7 @@ public partial class MainWindow
             }
             row++;
         }
-        win.ResizeMode = ResizeMode.NoResize;
+        win.ResizeMode = ResizeMode.CanResize; win.MinWidth = 480; win.MinHeight = 360; // 四边四角可拖缩放
         win.Content = ThemeHelper.NoIconChrome(win, win.Title,
             new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }).Root;
         ThemeHelper.ApplyToWindow(win);
