@@ -102,7 +102,8 @@ public partial class MainWindow : Window
     private int _thumbShownBucket = -1;     // 当前显示档，同一档不重设图片
     private double _thumbPreviewHeight;     // 预览框高缓存，换图才重测
     private double _lastVolumeUi = -1;      // 音量图标只在变化时重设，两处同帧同步
-    private double _playlistWidthBeforeHide = double.NaN; // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
+    private double _playlistWidthBeforeHide = double.NaN;
+    private bool _playlistWasMaximized; // 最大化时隐藏列表收窗宽，显示时恢复最大化，视频不动 // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
     private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
     // 统一最小窗口（横竖屏一套）：任何 Width/Height 计算先钳制正数，
     // 窗口绝不被算成负宽/极窄（Width=-4 报错、任务栏消失、关不掉的根源）
@@ -1247,25 +1248,60 @@ public partial class MainWindow : Window
         FitWindowToVideo();
     }
 
+    // 钉住视频容器尺寸：只动边框（顶栏白条/右边框/播放列表）时，
+    // 视频画面不动、不刷新、不改比例，如最小化再点出画面无变化。
+    private void PinVideoSize(double w, double h, HorizontalAlignment align = HorizontalAlignment.Left,
+        VerticalAlignment valign = VerticalAlignment.Top)
+    {
+        if (w <= 0 || h <= 0) return;
+        VideoContainer.Width = w; VideoContainer.Height = h;
+        VideoContainer.HorizontalAlignment = align;
+        VideoContainer.VerticalAlignment = valign;
+    }
+    private void UnpinVideoSize()
+    {
+        VideoContainer.Width = double.NaN; VideoContainer.Height = double.NaN;
+        VideoContainer.HorizontalAlignment = HorizontalAlignment.Stretch;
+        VideoContainer.VerticalAlignment = VerticalAlignment.Stretch;
+    }
+
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
-        // 逻辑：点列表按钮，右边播放列表整体容器直接隐藏/恢复；
-        // 同时立马隐藏文件路径/文件名/分辨率解码信息，右上角功能按钮移到
-        // 左边与三条杠+TMPV 排一排（始终单行，不分两行）。
-        // 窗口只收/放列表容器那一份宽，视频画面尺寸位置原样不动，
-        // 不缩小放大画面、不重新计算黑边。MinWidth 先放开防竖视频被顶宽变极窄。
+        // 只动上面白条和右边框：右边播放列表整体隐藏/恢复、文件信息立马
+        // 隐藏、白条等比例缩小到该有位置、图标移到左边单行。视频画面
+        // 钉住原尺寸原位置，不动、不刷新、不改比例、不重算黑边。
         if (_fullscreen || _borderless) return;
         bool show = !_playlistVisible;
-        _suppressFitUntil = DateTime.MaxValue; // 直到换视频/手动拖动前不许比例重算插手
-        FreezeRedraw(true); // 批量隐藏容器+移按钮+改窗宽一次呈现，不抽搐
-        if (WindowState == WindowState.Normal)
+        _suppressFitUntil = DateTime.MaxValue; // 不许比例适配插手改视频
+        PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
+        FreezeRedraw(true);
+        if (!show && WindowState == WindowState.Maximized)
+        {
+            // 最大化也只收右边框：退出最大化收窄列表那一份，视频原样
+            _playlistWasMaximized = true;
+            double w = ActualWidth, h = ActualHeight, l = Left, tp = Top;
+            WindowState = WindowState.Normal;
+            Left = l; Top = tp; Height = SafeSize(h, MinWindowHeight);
+            Width = SafeSize(w - 231, MinWindowWidth);
+        }
+        else if (show && _playlistWasMaximized)
+        {
+            _playlistWasMaximized = false;
+            _playlistVisible = show;
+            ApplyPlaylistVisibility();
+            WindowState = WindowState.Maximized;
+            FreezeRedraw(false);
+            UpdateLayout(); UnpinVideoSize();
+            return;
+        }
+        else if (WindowState == WindowState.Normal)
         {
             if (!show)
             {
                 _playlistWidthBeforeHide = SafeSize(Width, MinWindowWidth);
                 double videoW = VideoColumn.ActualWidth > 0 ? VideoColumn.ActualWidth : Width - 231;
                 MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
-                Width = SafeSize(videoW, MinWindowWidth); // 绝不算成负宽/极窄
+                Width = SafeSize(videoW, MinWindowWidth);
             }
             else
             {
@@ -1279,7 +1315,7 @@ public partial class MainWindow : Window
         _playlistVisible = show;
         ApplyPlaylistVisibility();
         FreezeRedraw(false);
-        _host.SyncAndRedraw(); // 只同步子窗尺寸（视频没变则不重画），不移动画面
+        UpdateLayout(); UnpinVideoSize(); // 最终尺寸与钉住一致，松开不触发视频变化
     }
     private void ApplyPlaylistVisibility()
     {
@@ -1386,12 +1422,8 @@ public partial class MainWindow : Window
     // 布局可能分两步完成，再在 Render 优先级补一次同步，杜绝黑条/重复画面残留。
     private void ScheduleRedraw(bool seek = true)
     {
-        if (WindowState == WindowState.Minimized) return;
-        _host.SyncAndRedraw();
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
-        {
-            if (WindowState != WindowState.Minimized) _host.SyncAndRedraw();
-        });
+        // 只同步一次：子窗尺寸没变 SyncAndRedraw 本身不重画，重复同步只会刷新视频
+        if (WindowState != WindowState.Minimized) _host.SyncAndRedraw();
     }
 
     /// <summary>最小化还原强制出帧：失效重绘子窗，稍后再补一次（vo 表面重建有延迟）；
@@ -1787,7 +1819,7 @@ public partial class MainWindow : Window
         Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
         if (topmost) Topmost = true;
         FreezeRedraw(false);
-        _host.SyncAndRedraw(); // 只同步一次子窗尺寸，不反复重绘
+        if (overlays) _host.SyncAndRedraw(); // 全屏画面铺满才同步；无边框视频不动不刷新
         Keyboard.Focus(this);
     }
 
@@ -1812,8 +1844,11 @@ public partial class MainWindow : Window
     }
 
     // 沉浸模式统一出口（总）：全屏/无边框共用同一恢复逻辑
-    private void ExitImmersive(bool fitAfter = false)
+    private void ExitImmersive(bool pinVideo = false)
     {
+        // 无边框退出同样只把边框加回来：钉住视频、恢复原外框，不比例适配、
+        // 不刷新视频。fitAfter 旧逻辑已删（退出后改比例=视频被动）。
+        if (pinVideo) PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
         FreezeRedraw(true);
         SetFullscreenOverlays(false);
         SetChromeContainersVisible(true);
@@ -1828,13 +1863,8 @@ public partial class MainWindow : Window
         WindowState = _prevState;
         EnsureTaskbarPresence();
         FreezeRedraw(false);
-        _host.SyncAndRedraw();
-        if (fitAfter)
-        {
-            _suppressFitUntil = DateTime.MinValue;
-            ScheduleRedraw();
-            Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo());
-        }
+        if (pinVideo) { UpdateLayout(); UnpinVideoSize(); }
+        else _host.SyncAndRedraw(); // 全屏退出画面尺寸变了才同步一次
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1879,13 +1909,17 @@ public partial class MainWindow : Window
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
         _borderless = true;
+        // 只隐藏其他边框只显示播放画面：钉住画面矩形，视频不动不刷新，
+        // 如最小化恢复。边框去掉后外框收缩到画面矩形即可。
+        PinVideoSize(picW, picH, HorizontalAlignment.Center, VerticalAlignment.Center);
         EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
+        UpdateLayout(); UnpinVideoSize();
     }
     private void ExitBorderless(bool force = false)
     {
         if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
-        ExitImmersive(fitAfter: true); // 恢复后比例适配，反复切换不残留黑边
+        ExitImmersive(pinVideo: true); // 只加回边框，视频不动不刷新不改比例
     }
 
     // ---------- 截图 / 导出 ----------
