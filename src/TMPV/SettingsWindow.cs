@@ -26,8 +26,8 @@ public sealed class SettingsWindow : Window
         Width = 780; Height = 560;                 // 固定大小，六页同尺寸
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (Brush)Application.Current.Resources["PanelBrush"];
-        Foreground = (Brush)Application.Current.Resources["TextBrush"];
+        SetResourceReference(Window.BackgroundProperty, "PanelBrush");
+        SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(this); // 标题栏/边框跟黑白主题，不许白标题栏
 
         var root = new Grid();
@@ -102,11 +102,9 @@ public sealed class SettingsWindow : Window
         foreach (var b in _navButtons)
         {
             bool selected = (string)b.Content == page;
-            b.Background = selected
-                ? (Brush)Application.Current.Resources["HoverBrush"] : Brushes.Transparent;
-            b.Foreground = selected
-                ? (Brush)Application.Current.Resources["AccentBrush"]
-                : (Brush)Application.Current.Resources["TextBrush"];
+            if (selected) b.SetResourceReference(Button.BackgroundProperty, "HoverBrush");
+            else b.Background = Brushes.Transparent;
+            b.SetResourceReference(Button.ForegroundProperty, selected ? "AccentBrush" : "TextBrush");
         }
         _content.Children.Clear();
         switch (page)
@@ -120,19 +118,26 @@ public sealed class SettingsWindow : Window
         }
     }
 
-    private void Group(string title) => _content.Children.Add(new TextBlock
+    private void Group(string title)
     {
-        Text = title, FontWeight = FontWeights.Bold,
-        Foreground = (Brush)Application.Current.Resources["AccentBrush"],
-        Margin = new Thickness(0, 14, 0, 6),
-    });
+        var head = new TextBlock
+        {
+            Text = title, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 14, 0, 6),
+        };
+        head.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        _content.Children.Add(head);
+    }
 
-    private void Note(string text) => _content.Children.Add(new TextBlock
+    private void Note(string text)
     {
-        Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11,
-        Foreground = (Brush)Application.Current.Resources["MutedBrush"],
-        Margin = new Thickness(0, 8, 0, 0),
-    });
+        var note = new TextBlock
+        {
+            Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11,
+            Margin = new Thickness(0, 8, 0, 0),
+        };
+        note.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        _content.Children.Add(note);
+    }
 
     private void Row(string label, UIElement control)
     {
@@ -145,11 +150,11 @@ public sealed class SettingsWindow : Window
         _content.Children.Add(grid);
     }
 
-    private ComboBox Combo(string[] options, string current, Action<string> onChange)
+    private ComboBox Combo(string[] options, string current, Action<string> onChange, double width = 220)
     {
         // 选项框贴合内容宽度，不拉满整行
         var combo = new ComboBox { ItemsSource = options, SelectedItem = current,
-            Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
+            Width = width, HorizontalAlignment = HorizontalAlignment.Left };
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedItem is string v) { onChange(v); _s.Save(); }
@@ -214,14 +219,44 @@ public sealed class SettingsWindow : Window
             v => { _s.UiStyle = v; _main.ApplyTheme(); }));
         Row("窗口位置", Combo(new[] { "绝对居中", "恢复上次位置" }, _s.WindowPosition,
             v => _s.WindowPosition = v));
+        // UI 样式预览卡：圆角/方角各一张，点选即切换
+        var previews = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (label, radius) in new[] { ("Win11圆角", 10.0), ("Win10方角", 0.0) })
+        {
+            string captured = label;
+            var card = new Border
+            {
+                Width = 110, Height = 54, Margin = new Thickness(0, 0, 12, 0),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(radius),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Child = new TextBlock { Text = label, HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center },
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "PanelBrush2");
+            card.SetResourceReference(Border.BorderBrushProperty,
+                _s.UiStyle == label ? "AccentBrush" : "BorderBrush");
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                _s.UiStyle = captured; _s.Save(); _main.ApplyTheme(); ShowPage("外观");
+            };
+            previews.Children.Add(card);
+        }
+        Row("样式预览", previews);
     }
 
-    private TextBox NumberBox(double value, Action<double> onChange)
+    private TextBox NumberBox(double value, Action<double> onChange, double min = 0.1, double max = 16)
     {
-        var box = new TextBox { Text = value.ToString("0.##"), Width = 90 };
+        var box = new TextBox { Text = value.ToString("0.##"), Width = 90,
+            HorizontalAlignment = HorizontalAlignment.Left };
         box.LostFocus += (_, _) =>
         {
-            if (double.TryParse(box.Text, out double v)) { onChange(v); _s.Save(); }
+            if (double.TryParse(box.Text, out double v))
+            {
+                v = Math.Clamp(v, min, max);
+                box.Text = v.ToString("0.##");
+                onChange(v); _s.Save();
+            }
+            else box.Text = value.ToString("0.##");
         };
         return box;
     }
@@ -231,7 +266,7 @@ public sealed class SettingsWindow : Window
         Group("倍速");
         Row("常规倍速", NumberBox(_s.RegularSpeed, v => _s.RegularSpeed = v));
         Row("长按倍速", NumberBox(_s.LongPressSpeed, v => _s.LongPressSpeed = v));
-        Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v));
+        Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v, 0.05, 2));
         Group("播放方式");
         Row("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "播完暂停" }, _s.PlayMode,
             v => _s.PlayMode = v));
@@ -242,7 +277,7 @@ public sealed class SettingsWindow : Window
             foreach (var d in json.Value.EnumerateArray())
                 if (d.TryGetProperty("name", out var n) && n.GetString() is { } name) devices.Add(name);
         Row("音频输出设备", Combo(devices.ToArray(), _s.AudioDevice,
-            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }));
+            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }, width: 320));
 
         Group("记录与提示");
         // 开关两列，节约空间
@@ -311,23 +346,25 @@ public sealed class SettingsWindow : Window
                 bool conflict = counts.GetValueOrDefault(binding) > 1;
                 string display = binding.Replace("OemOpenBrackets", "[").Replace("OemCloseBrackets", "]")
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
-                var chip = new Button { Content = display + " ✕", FontSize = 11,
-                    Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(7, 3, 7, 3),
-                    BorderThickness = new Thickness(1),
-                    Foreground = conflict ? Brushes.Red : (Brush)Application.Current.Resources["TextBrush"],
-                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留。左键重录，右键删除" : "左键重新录制，右键删除此绑定" };
-                if (conflict) chip.BorderBrush = Brushes.Red;
+                var chip = new Button { Content = display, FontSize = 11,
+                    Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1),
+                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留。点击重新录制" : "点击重新录制" };
+                if (conflict) { chip.BorderBrush = Brushes.Red; chip.Foreground = Brushes.Red; }
                 else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
-                chip.MouseRightButtonUp += (_, _) =>
+                item.Children.Add(chip);
+                var del = new Button { Content = "✕", FontSize = 11,
+                    Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(4, 3, 4, 3),
+                    ToolTip = "删除此绑定" };
+                del.Click += (_, _) =>
                 {
                     _s.Shortcuts[action].Remove(captured);
                     _s.Save(); ShowPage("快捷键");
                 };
-                item.Children.Add(chip);
+                item.Children.Add(del);
             }
-            var add = new Button { Content = "+添加", FontSize = 11,
-                Foreground = (Brush)Application.Current.Resources["AccentBrush"] };
+            var add = new Button { Content = "+添加", FontSize = 11 };
+            add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
             item.Children.Add(add);
             Grid.SetRow(item, row); Grid.SetColumn(item, col);
@@ -340,14 +377,15 @@ public sealed class SettingsWindow : Window
     private void RecordBinding(string action, string? replace)
     {
         var win = new Window { Title = "录制快捷键", Width = 320, Height = 140, Owner = this,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = (Brush)Application.Current.Resources["PanelBrush"],
-            Foreground = (Brush)Application.Current.Resources["TextBrush"] };
+            WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
+        win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(win);
         win.Content = new TextBlock { Text = $"为「{action}」按下新按键…", FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         win.PreviewKeyDown += (_, e) =>
         {
+            if (e.Key == Key.Escape) { win.Close(); return; } // Esc 取消录制
             if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
                 or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin) return;
             string binding = _main.BindingOf(e.Key, Keyboard.Modifiers);
