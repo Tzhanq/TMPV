@@ -19,19 +19,20 @@ public sealed class SettingsWindow : Window
     private readonly List<Button> _navButtons = new();
     private string _page = "外观";
     private Button? _restoreBtn, _cancelBtn, _saveBtn;
+    private TextBlock? _titleText; // 自绘无图标标题栏文字
     private readonly string _snapshot = System.Text.Json.JsonSerializer.Serialize(App.Settings);
 
     public SettingsWindow(MainWindow main)
     {
         _main = main;
         Title = L.English ? "TMPV Settings" : "TMPV 设置";
-        Width = 780; Height = 560;                 // 固定大小，六页同尺寸
+        Width = 780; Height = 598;                 // 固定大小（含自绘无图标标题栏 38），六页同尺寸
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         SetResourceReference(Window.ForegroundProperty, "TextBrush");
-        ThemeHelper.ApplyToWindow(this); // 标题栏/边框跟黑白主题，不许白标题栏
-        ThemeHelper.HideWindowIcon(this); // 所有窗口不放图标
+        ThemeHelper.ApplyToWindow(this); // 边框跟黑白主题
+        // 标题栏绝不放图标：自绘标题行只有文字+关闭叉；任务栏预览用高清大图
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -95,7 +96,9 @@ public sealed class SettingsWindow : Window
         footer.Children.Add(restore); footer.Children.Add(cancel); footer.Children.Add(save);
         Grid.SetRow(footer, 1);
         root.Children.Add(footer);
-        Content = root;
+        var chrome = ThemeHelper.NoIconChrome(this, Title, root);
+        _titleText = chrome.TitleText;
+        Content = chrome.Root;
         ShowPage("外观");
     }
 
@@ -134,6 +137,7 @@ public sealed class SettingsWindow : Window
     internal void RefreshChrome()
     {
         Title = L.English ? "TMPV Settings" : "TMPV 设置";
+        if (_titleText != null) _titleText.Text = Title;
         foreach (var b in _navButtons) b.Content = L.T((string)b.Tag);
         if (_restoreBtn != null) _restoreBtn.Content = L.T("恢复默认");
         if (_cancelBtn != null) _cancelBtn.Content = L.T("取消");
@@ -451,8 +455,8 @@ public sealed class SettingsWindow : Window
             while (grid.RowDefinitions.Count <= row)
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             string action = actions[i];
-            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 16, 4) };
-            item.Children.Add(new TextBlock { Text = L.T(action), Width = 92, FontSize = 11,
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 16, 5) };
+            item.Children.Add(new TextBlock { Text = L.T(action), Width = 80, FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center });
             foreach (string binding in _s.Shortcuts[action].ToList())
             {
@@ -462,17 +466,17 @@ public sealed class SettingsWindow : Window
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
                 bool singleKey = !binding.Contains('+');
                 var chip = new Button { Content = display, FontSize = 11,
-                    Width = singleKey ? 64 : double.NaN, MinWidth = 64, // 单键框全部同宽且放得下 Space/Left/Right 不截断
+                    Width = singleKey ? 58 : double.NaN, MinWidth = 58, // 单键框全部同宽且放得下 Space/Left/Right 不截断
                     HorizontalContentAlignment = HorizontalAlignment.Center, // 字在框里居中
                     VerticalContentAlignment = VerticalAlignment.Center,
-                    Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1),
+                    Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 6, 0), // 键框与删除×拉开间距不挤
                     ToolTip = conflict ? L.T("快捷键冲突，可自行修改或保留。点击重新录制") : L.T("点击重新录制") };
                 if (conflict) { chip.BorderBrush = Brushes.Red; chip.Foreground = Brushes.Red; }
                 else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
                 item.Children.Add(chip);
                 var del = Visible(new Button { Content = "✕", FontSize = 11,
-                    Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(4, 3, 4, 3),
+                    Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(4, 3, 4, 3), MinWidth = 24,
                     ToolTip = L.T("删除此绑定") });
                 del.Click += (_, _) =>
                 {
@@ -481,7 +485,7 @@ public sealed class SettingsWindow : Window
                 };
                 item.Children.Add(del);
             }
-            var add = Visible(new Button { Content = L.T("+添加"), FontSize = 11, Padding = new Thickness(8, 3, 8, 3) });
+            var add = Visible(new Button { Content = L.T("+添加"), FontSize = 11, Padding = new Thickness(6, 3, 6, 3), MinWidth = 0 });
             add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
             item.Children.Add(add);
@@ -489,19 +493,31 @@ public sealed class SettingsWindow : Window
             grid.Children.Add(item);
         }
         _content.Children.Add(grid);
+        // 鼠标中键控制：快捷键页也能看/改，按一下默认无边框，与鼠标页同一设置同步
+        Group("鼠标中键");
+        var midRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        midRow.Children.Add(new TextBlock { Text = L.T("无边框（只展示视频）"), Width = 80, FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center });
+        var midChip = Visible(new Button { Content = L.T("中键单击"), FontSize = 11, Width = 76, MinWidth = 76,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(7, 3, 7, 3), Margin = new Thickness(0, 0, 10, 0),
+            ToolTip = L.T("按一下鼠标中键触发右侧动作") });
+        midRow.Children.Add(midChip);
+        string[] midActions = { "无动作", "暂停/播放", "全屏播放", "无边框（只展示视频）", "打开菜单", "静音", "上一个视频", "下一个视频" };
+        midRow.Children.Add(Combo(midActions, _s.MouseMiddleClick, v => _s.MouseMiddleClick = v, width: 180));
+        _content.Children.Add(midRow);
         Note("注：快捷键仅在 TMPV 窗口内生效。单键单独触发；组合键须同时按下；多个小框任意一个单独触发。冲突项标红提示，可自行修改或保留。右键小框删除该绑定。");
     }
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 140, Owner = this,
+        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 178, Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(win);
-        ThemeHelper.HideWindowIcon(win);
-        win.Content = new TextBlock { Text = L.English ? $"Press a new key for \"{L.T(action)}\"..." : $"为「{action}」按下新按键…", FontSize = 15,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        win.Content = ThemeHelper.NoIconChrome(win, win.Title, new TextBlock { Text = L.English ? $"Press a new key for \"{L.T(action)}\"..." : $"为「{action}」按下新按键…", FontSize = 15,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }).Root;
         win.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) { win.Close(); return; } // Esc 取消录制
