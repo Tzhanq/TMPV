@@ -261,11 +261,11 @@
         </ListBox>
         <Grid Grid.Row="2" Margin="10,7,10,10">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="4*"/><ColumnDefinition Width="5*"/><ColumnDefinition Width="2.4*"/>
+            <ColumnDefinition Width="3.8*"/><ColumnDefinition Width="4.8*"/><ColumnDefinition Width="2.6*"/>
           </Grid.ColumnDefinitions>
-          <Button Grid.Column="0" Style="{StaticResource VisibleButton}" Content="添加文件" FontSize="11" ToolTip="添加文件 Ctrl+O" Click="OnAddFiles" Margin="0,0,4,0"/>
-          <Button Grid.Column="1" Style="{StaticResource VisibleButton}" Content="打开文件夹" FontSize="11" ToolTip="打开文件夹 Ctrl+Shift+O" Click="OnOpenFolder" Margin="0,0,4,0"/>
-          <Button Grid.Column="2" Style="{StaticResource VisibleButton}" Content="清空" FontSize="11" ToolTip="清空播放列表" Click="OnClearPlaylist"/>
+          <Button Grid.Column="0" Style="{StaticResource VisibleButton}" Content="添加文件" FontSize="11" Padding="2,6" MinWidth="0" HorizontalContentAlignment="Center" ToolTip="添加文件 Ctrl+O" Click="OnAddFiles" Margin="0,0,4,0"/>
+          <Button Grid.Column="1" Style="{StaticResource VisibleButton}" Content="打开文件夹" FontSize="11" Padding="2,6" MinWidth="0" HorizontalContentAlignment="Center" ToolTip="打开文件夹 Ctrl+Shift+O" Click="OnOpenFolder" Margin="0,0,4,0"/>
+          <Button Grid.Column="2" Style="{StaticResource VisibleButton}" Content="清空" FontSize="11" Padding="2,6" MinWidth="0" HorizontalContentAlignment="Center" ToolTip="清空播放列表" Click="OnClearPlaylist"/>
         </Grid>
       </Grid>
     </Grid>
