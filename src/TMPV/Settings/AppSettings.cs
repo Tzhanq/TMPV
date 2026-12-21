@@ -34,6 +34,7 @@ public sealed class AppSettings
     public bool MediaKeys { get; set; } = true;
     public bool KeyboardPrompt { get; set; } = true;
     public bool FitWindowToVideo { get; set; } = true; // 画面框比例跟随视频，无多余黑边
+    public bool MinimizeCover { get; set; } = false; // 最小化还原后主题色遮挡画面，默认关（直接显示视频）
 
     // 导出：空字符串 = 默认当前用户桌面（运行时动态取，不把某台机器的绝对路径写死保存）
     public string ExportFolder { get; set; } = "";
