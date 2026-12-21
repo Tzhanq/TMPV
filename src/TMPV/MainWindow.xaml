@@ -88,7 +88,7 @@
               <Canvas x:Name="AbCanvas" Height="18" IsHitTestVisible="False"/>
               <Slider x:Name="Progress" Minimum="0" Maximum="100" Value="0"
                       ValueChanged="OnProgressChanged" PreviewMouseDown="OnProgressDown"
-                      PreviewMouseUp="OnProgressUp" MouseMove="OnProgressHover"/>
+                      PreviewMouseUp="OnProgressUp" MouseMove="OnProgressHover" MouseLeave="OnProgressLeave"/>
             </Grid>
             <Button x:Name="BtnDuration" Grid.Column="2" Content="00:00"
                     ToolTip="总时长 / 剩余时间" Click="OnDurationToggle"/>
@@ -122,6 +122,17 @@
             </Button>
           </WrapPanel>
         </StackPanel></Border>
+        <!-- 进度悬停预览：贴合内容的小框，位于进度条上方，不遮挡进度与按钮 -->
+        <Popup x:Name="ThumbPopup" PlacementTarget="{Binding ElementName=Progress}"
+               Placement="Top" AllowsTransparency="True" StaysOpen="True" IsHitTestVisible="False">
+          <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
+                  BorderThickness="1" CornerRadius="6" Padding="4">
+            <StackPanel>
+              <Image x:Name="ThumbImage" Width="160" Stretch="Uniform"/>
+              <TextBlock x:Name="ThumbTime" HorizontalAlignment="Center" Margin="0,3,0,1"/>
+            </StackPanel>
+          </Border>
+        </Popup>
       </Grid>
 
       <!-- 播放列表 -->
