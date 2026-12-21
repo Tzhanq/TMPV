@@ -68,13 +68,13 @@ public sealed class MpvPlayer : IDisposable
         if (!headless && windowHandle == IntPtr.Zero)
         {
             // wid=0 时画面进不了窗口（只有声音），绝不允许这样初始化
-            InitError = "视频窗口句柄尚未就绪（wid=0），已阻止初始化。";
+            InitError = L.T("视频窗口句柄尚未就绪（wid=0），已阻止初始化。");
             return;
         }
         try
         {
             _handle = mpv_create();
-            if (_handle == IntPtr.Zero) { InitError = "mpv_create 失败"; return; }
+            if (_handle == IntPtr.Zero) { InitError = L.T("mpv_create 失败"); return; }
             if (headless)
             {
                 SetOption("vo", "null");
@@ -104,18 +104,19 @@ public sealed class MpvPlayer : IDisposable
             SetOption("terminal", "no");
             SetOption("keep-open", "yes");
             SetOption("volume-max", "500");            // 音量扩增到 500
-            SetOption("sub-auto", "exact");            // 同名字幕自动加载
+            SetOption("sub-auto", "exact");
+            SetOption("sub-codepage", "auto"); // 字幕编码自动检测，中英文字幕不乱码            // 同名字幕自动加载
             SetOption("save-position-on-quit", "no");  // 续播由 TMPV 自己记
             SetOption("screenshot-format", "png");
             SetOption("msg-level", "all=warn");
             int rc = mpv_initialize(_handle);
-            if (rc < 0) { InitError = $"mpv_initialize 失败（{rc}）"; _handle = IntPtr.Zero; return; }
+            if (rc < 0) { InitError = L.English ? $"mpv_initialize failed ({rc})" : $"mpv_initialize 失败（{rc}）"; _handle = IntPtr.Zero; return; }
             _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "libmpv-events" };
             _eventThread.Start();
         }
         catch (DllNotFoundException)
         {
-            InitError = "未找到 libmpv-2.dll，请将它放到 TMPV.exe 同一目录（见 README）。";
+            InitError = L.T("未找到 libmpv-2.dll，请将它放到 TMPV.exe 同一目录（见 README）。");
             _handle = IntPtr.Zero;
         }
         catch (Exception ex)
@@ -140,7 +141,7 @@ public sealed class MpvPlayer : IDisposable
                 int reason = ev.Data != IntPtr.Zero ? Marshal.ReadInt32(ev.Data) : 0;
                 int error = ev.Data != IntPtr.Zero ? Marshal.ReadInt32(ev.Data, 4) : 0;
                 if (reason == 4 || error < 0) // MPV_END_FILE_REASON_ERROR = 4
-                    PlaybackError?.Invoke($"文件可能已损坏，或编码格式不受支持。（MPV 错误码 {error}）");
+                    PlaybackError?.Invoke(L.English ? $"File may be damaged or codec unsupported. (MPV error {error})" : $"文件可能已损坏，或编码格式不受支持。（MPV 错误码 {error}）");
                 else if (reason == 0) // EOF
                     EndOfFile?.Invoke();
             }
