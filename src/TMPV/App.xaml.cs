@@ -86,6 +86,27 @@ internal static class ThemeHelper
         else window.SourceInitialized += (_, _) => Apply();
     }
 
+    [DllImport("user32.dll")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+
+    /// <summary>所有窗口不放图标：WS_EX_DLGMODALFRAME 隐藏标题栏图标区，清掉大小图标。</summary>
+    public static void HideWindowIcon(Window window)
+    {
+        void Apply()
+        {
+            IntPtr hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            const int GWL_EXSTYLE = -20, WS_EX_DLGMODALFRAME = 0x0001;
+            long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_DLGMODALFRAME));
+            SendMessage(hwnd, 0x0080, IntPtr.Zero, IntPtr.Zero); // WM_SETICON ICON_SMALL
+            SendMessage(hwnd, 0x0080, new IntPtr(1), IntPtr.Zero); // ICON_BIG
+        }
+        if (new WindowInteropHelper(window).Handle != IntPtr.Zero) Apply();
+        else window.SourceInitialized += (_, _) => Apply();
+    }
+
     public static void ApplyToAllWindows()
     {
         foreach (Window w in Application.Current.Windows) ApplyToWindow(w);
