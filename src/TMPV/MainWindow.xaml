@@ -29,18 +29,18 @@
         <ColumnDefinition x:Name="TopRightColumn" Width="90"/>
         <ColumnDefinition x:Name="WindowButtonsColumn" Width="130"/>
       </Grid.ColumnDefinitions>
-      <!-- 左块：菜单+TMPV+文件名+分辨率·解码（窄时分辨率换第二行）；分界仅隐形布局界限，不画竖线 -->
+      <!-- 左块：菜单+TMPV+文件名+分辨率·解码始终同一行（不分两行，文件名省略号）；分界仅隐形布局界限，不画竖线 -->
       <!-- 四角内退统一 10：顶栏左右、底栏左右、播放列表底部同一对齐线 -->
       <Grid x:Name="TopLeftGrid" Grid.Column="0" Margin="10,5,10,5" VerticalAlignment="Center">
         <Grid.RowDefinitions>
-          <RowDefinition x:Name="TopRow1" Height="32"/><RowDefinition x:Name="TopRow2" Height="0"/>
+          <RowDefinition x:Name="TopRow1" Height="32"/>
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <!-- 三条杠 + TMPV 同一容器绑定，跨两行垂直居中 -->
-        <StackPanel x:Name="TopBrand" Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Orientation="Horizontal"
+        <!-- 三条杠 + TMPV 同一容器绑定，单行垂直居中 -->
+        <StackPanel x:Name="TopBrand" Grid.Row="0" Grid.Column="0" Orientation="Horizontal"
                     VerticalAlignment="Center">
           <Button x:Name="BtnMainMenu" Width="32" Height="32" Padding="0" ToolTip="主菜单" Click="OnMainMenu"
                   VerticalAlignment="Center">
@@ -52,14 +52,14 @@
         </StackPanel>
         <TextBlock x:Name="TxtTitle" Grid.Row="0" Grid.Column="1" FontSize="13" Height="32" Padding="0,7,0,0" VerticalAlignment="Center" MinWidth="0"
                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
-        <!-- 分辨率·解码：窗口够宽与文件名同一行，放不下自动换到文件名下第二行（代码切换） -->
+        <!-- 分辨率·解码：始终与文件名同一行，不换第二行；窄时文件名先省略号 -->
         <TextBlock x:Name="TxtResolution" Grid.Row="0" Grid.Column="2" FontSize="13" Height="32" Padding="0,7,0,0"
                    Margin="10,0,0,0" VerticalAlignment="Center"
                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource MutedBrush}"/>
       </Grid>
       <!-- 右块：图标间距放宽，距右边缘留边距，任何宽度完整显示 -->
-      <WrapPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+      <StackPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                   HorizontalAlignment="Right" Margin="0">
         <Button x:Name="BtnTheme" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
           <Path x:Name="ThemeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -77,7 +77,7 @@
           <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M3,4 L21,4 L21,20 L3,20 Z M15,4 L15,20"/>
         </Button>
-      </WrapPanel>
+      </StackPanel>
       <!-- 置顶/最小化/最大化/关闭：绝对固定右上角，任何比例/列表显隐都不移位 -->
       <StackPanel x:Name="WindowButtonsPanel" Grid.Column="3" Orientation="Horizontal"
                   VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,10,0">
@@ -285,9 +285,11 @@
     </Grid>
     <!-- 全屏覆盖容器走 Popup 独立顶层窗口：原生视频子窗有空域限制，
          普通 WPF 覆盖层会被视频画面盖住看不见；Popup 才能真正浮在画面上 -->
-    <Popup x:Name="FullscreenBarPopup" PlacementTarget="{Binding ElementName=RootGrid}"
-           Placement="RelativePoint" StaysOpen="True" AllowsTransparency="False"/>
-    <Popup x:Name="FullscreenPlaylistPopup" PlacementTarget="{Binding ElementName=RootGrid}"
-           Placement="RelativePoint" StaysOpen="True" AllowsTransparency="False"/>
+    <!-- AbsolutePoint：偏移为屏幕坐标，播放列表右边缘贴屏幕最右边、底栏贴最下面，
+         不受窗口/RootGrid 位置影响（RelativePoint 曾让列表右侧还露视频） -->
+    <Popup x:Name="FullscreenBarPopup"
+           Placement="AbsolutePoint" StaysOpen="True" AllowsTransparency="False"/>
+    <Popup x:Name="FullscreenPlaylistPopup"
+           Placement="AbsolutePoint" StaysOpen="True" AllowsTransparency="False"/>
   </Grid>
 </Window>
