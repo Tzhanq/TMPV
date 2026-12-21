@@ -107,13 +107,12 @@ public sealed class MpvHost : HwndHost
     {
         if (_hwnd == IntPtr.Zero) return;
         AttachToMpvChild();
+        // 只失效 mpv 子窗，绝不失效宿主：宿主 WM_PAINT 会填主题色盖住画面一帧=黑/白闪
         if (!ShowEmpty && !ShowCover && _mpvChild != IntPtr.Zero)
         {
             InvalidateRect(_mpvChild, IntPtr.Zero, false);
             UpdateWindow(_mpvChild);
         }
-        InvalidateRect(_hwnd, IntPtr.Zero, false);
-        UpdateWindow(_hwnd);
     }
 
     /// <summary>主题色遮挡画面开关：开启隐藏视频只露主题背景，关闭恢复视频并重绘。</summary>
@@ -280,11 +279,8 @@ public sealed class MpvHost : HwndHost
             if (ShowEmpty) PaintEmpty(hwnd);
             else
             {
-                IntPtr hdc = BeginPaint(hwnd, out var ps);
-                GetClientRect(hwnd, out var rc);
-                IntPtr brush = CreateSolidBrush(_bg);
-                FillRect(hdc, ref rc, brush);
-                DeleteObject(brush);
+                // 视频子窗盖住宿主：什么都不画，填主题色会在最小化还原时闪一帧黑/白
+                BeginPaint(hwnd, out var ps);
                 EndPaint(hwnd, ref ps);
             }
             handled = true; return IntPtr.Zero;
@@ -381,6 +377,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Icon = ThemeHelper.AppIcon; // 任务栏/Alt-Tab 定版图标（无标题栏不显示图标）
         PlaylistBox.ItemsSource = _playlist;
         PlaylistBox.SelectionChanged += (_, _) =>
         {
@@ -415,7 +412,7 @@ public partial class MainWindow : Window
             if (restoredFromMin && _currentIndex >= 0 && !_host.ShowEmpty)
             {
                 if (_s.MinimizeCover) _host.SetCover(true); // 开启遮挡：主题色盖住画面，点播放恢复
-                else { ScheduleRedraw(); ForceVideoRedraw(); } // 关闭遮挡：直接重绘视频，不白屏/黑屏
+                else ForceVideoRedraw(); // 关闭遮挡：只重绘子窗一次，直接显示视频无闪
             }
             else if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
                 ScheduleRedraw();
@@ -425,7 +422,7 @@ public partial class MainWindow : Window
                 ? "M8,8 L20,8 L20,20 L8,20 Z M4,16 L4,4 L16,4"
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         };
-        Activated += (_, _) => ScheduleRedraw(seek: false);
+        Activated += (_, _) => _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
         SizeChanged += (_, _) => ScheduleRedraw();
         // 缩略图预览：自定义定位，正中心对准鼠标 x，固定在进度条上方，钳制在进度条范围内
         ThumbPopup.CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
@@ -966,7 +963,8 @@ public partial class MainWindow : Window
         foreach (double v in values)
         {
             var btn = new Button { Content = $"{v:0.00}×" + (Math.Abs(v - current) < 0.001 ? "  ✓" : ""),
-                HorizontalContentAlignment = HorizontalAlignment.Left };
+                HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 2),
+                Style = (Style)Application.Current.FindResource("VisibleButton") };
             double captured = v;
             btn.Click += (_, _) => pick(captured);
             panel.Children.Add(btn);
@@ -1310,15 +1308,17 @@ public partial class MainWindow : Window
     {
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
+        byte frameA = (byte)Math.Round(Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 255); // 边框透明度，视频不受影响
+        SolidColorBrush Frame(Color c) => new(Color.FromArgb(frameA, c.R, c.G, c.B));
         // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
-        res["BgBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
-        res["PanelBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
+        res["BgBrush"] = Frame(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
+        res["PanelBrush"] = Frame(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
         res["VideoBgBrush"] = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF));
         res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
         res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
-        res["BorderBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
-        res["PanelBrush2"] = new SolidColorBrush(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
-        res["HoverBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
+        res["BorderBrush"] = Frame(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
+        res["PanelBrush2"] = Frame(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
+        res["HoverBrush"] = Frame(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
         ThemeIcon.Data = Geometry.Parse(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
@@ -1342,11 +1342,11 @@ public partial class MainWindow : Window
                 var img = new BitmapImage(new Uri(_s.BackgroundImage));
                 RootGrid.Background = new ImageBrush(img) { Stretch = Stretch.UniformToFill };
                 var panel = ((SolidColorBrush)res["PanelBrush"]).Color;
-                res["PanelBrush"] = new SolidColorBrush(Color.FromArgb(0xD9, panel.R, panel.G, panel.B));
+                res["PanelBrush"] = new SolidColorBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B));
             }
             catch { RootGrid.Background = null; }
         }
-        else RootGrid.Background = null;
+        else RootGrid.SetResourceReference(Grid.BackgroundProperty, "BgBrush");
     }
 
     private void OnSettings(object sender, RoutedEventArgs e)
@@ -1388,6 +1388,10 @@ public partial class MainWindow : Window
         _playlistVisible = show;
         ApplyPlaylistVisibility();
         ScheduleRedraw();
+        // 抑制期后按视频比例再适配一次：钳制/换行造成的偏差不残留黑边
+        var fitTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.1) };
+        fitTimer.Tick += (_, _) => { fitTimer.Stop(); FitWindowToVideo(); };
+        fitTimer.Start();
     }
     private void ApplyPlaylistVisibility()
     {
@@ -1469,21 +1473,22 @@ public partial class MainWindow : Window
     private void ForceVideoRedraw()
     {
         if (!_mpvReady || _currentIndex < 0) return;
-        _host.ForceRedraw();
-        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
-        t.Tick += (_, _) =>
+        _host.SyncAndRedraw();
+        _host.ForceRedraw(); // 只重绘一次：重复失效重绘就是闪一下抽搐一下
+        if (_mpv.GetBool("pause"))
         {
-            t.Stop();
-            if (WindowState == WindowState.Minimized || _host.ShowCover) return;
-            _host.ForceRedraw();
-            if (_mpv.GetBool("pause"))
+            // 暂停时 vo 表面失效后需出帧：延迟一次 exact seek 到当前位置（只一次）
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            t.Tick += (_, _) =>
             {
+                t.Stop();
+                if (WindowState == WindowState.Minimized || _host.ShowCover) return;
                 double pos = _mpv.GetDouble("time-pos");
                 if (pos > 0) _mpv.Command("seek",
                     pos.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
-            }
-        };
-        t.Start();
+            };
+            t.Start();
+        }
     }
 
     // 最大化限制在当前显示器工作区（任务栏上方），底栏不被任务栏挡住；
@@ -1658,6 +1663,7 @@ public partial class MainWindow : Window
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
+        MinWidth = 0; MinHeight = 0;
         WindowState = WindowState.Normal; // 先退出最大化，才能铺满含任务栏的整屏
         Rect bounds = CurrentMonitorBounds();
         Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
@@ -1740,6 +1746,15 @@ public partial class MainWindow : Window
         var screenPt = _host.PointToScreen(new Point(0, 0));
         double picLeft = screenPt.X / dpi.DpiScaleX, picTop = screenPt.Y / dpi.DpiScaleY;
         double picW = Math.Max(50, _host.ActualWidth), picH = Math.Max(50, _host.ActualHeight);
+        // 画面框内若有黑边（比例偏差），外框只收缩到实际画面矩形，竖视频不带黑边进无边框
+        double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
+        if (dw > 0 && dh > 0)
+        {
+            if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
+            double aspect = dw / dh;
+            if (picW / picH > aspect) { double w = picH * aspect; picLeft += (picW - w) / 2; picW = w; }
+            else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
+        }
         _borderless = true;
         FreezeRedraw(true); // 批量隐藏各栏+改外框一次呈现，画面不闪
         TopBar.Visibility = Visibility.Collapsed;
@@ -1751,6 +1766,7 @@ public partial class MainWindow : Window
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
+        MinWidth = 0; MinHeight = 0; // 最小宽 560 会把竖视频外框顶宽出黑边，必须清零
         WindowState = WindowState.Normal;
         Left = picLeft; Top = picTop; Width = picW; Height = picH; // 画面矩形原样保留
         FreezeRedraw(false);
@@ -1772,7 +1788,9 @@ public partial class MainWindow : Window
         Width = _borderlessPrevBounds.Width; Height = _borderlessPrevBounds.Height;
         WindowState = _borderlessPrevState;
         FreezeRedraw(false);
+        _suppressFitUntil = DateTime.MinValue;
         ScheduleRedraw();
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo()); // 恢复后比例适配，反复切换不残留黑边
     }
 
     // ---------- 截图 / 导出 ----------
