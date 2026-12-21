@@ -225,6 +225,8 @@ internal static class L
         ["右键单击"] = "Right Click",
         ["右键双击"] = "Right Double-click",
         ["中键单击"] = "Middle-click",
+        ["鼠标中键"] = "Middle Mouse Button",
+        ["按一下鼠标中键触发右侧动作"] = "Press the middle mouse button to trigger the action on the right",
         ["鼠标侧键"] = "Side Buttons",
         ["后侧键"] = "Back Side Button",
         ["前侧键"] = "Forward Side Button",
