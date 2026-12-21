@@ -171,6 +171,7 @@ internal static class L
         ["暂停/播放"] = "Pause/Play",
         ["打开菜单"] = "Open Menu",
         ["静音"] = "Mute",
+        ["恢复音量"] = "Unmute",
         ["外观"] = "Appearance",
         ["快捷键"] = "Shortcuts",
         ["鼠标"] = "Mouse",

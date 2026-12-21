@@ -304,6 +304,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<PlaylistItem> _playlist = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private int _currentIndex = -1;
+    private double _volumeBeforeMute = 100; // 点喇叭静音前音量，再点恢复
     private bool _seeking;
     private bool _showRemaining;
     private bool _tabOverlay;
@@ -459,6 +460,7 @@ public partial class MainWindow : Window
         ApplyLanguage();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
         TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 100)).ToString();
+        PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(_s.RememberVolumeSpeed ? _s.Volume : 100));
         if (_s.WindowPosition == "恢复上次位置" &&
             !double.IsNaN(_s.LastWindowLeft) && IsOnScreen(_s.LastWindowLeft, _s.LastWindowTop))
         {
@@ -535,6 +537,7 @@ public partial class MainWindow : Window
         attachTimer.Start();
         _mpv.SetDouble("volume", _s.RememberVolumeSpeed ? _s.Volume : 100);
         TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 100)).ToString();
+        PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(_s.RememberVolumeSpeed ? _s.Volume : 100));
         _mpv.SetDouble("speed", _s.RegularSpeed);
         _mpv.SetString("audio-device", _s.AudioDevice);
         if (!_s.SameNameSubtitle) _mpv.SetString("sub-auto", "no");
@@ -1026,22 +1029,58 @@ public partial class MainWindow : Window
         panel.Children.Add(slider);
         var speaker = new System.Windows.Shapes.Path
         {
-            Width = 16, Height = 16, Stretch = Stretch.Uniform, Margin = new Thickness(0, 6, 0, 0),
+            Width = 16, Height = 16, Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
-            StrokeThickness = 1.7,
-            Data = FrozenGeometry("M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"),
+            StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round,
+            Data = FrozenGeometry(VolumeIconData(_mpv.GetDouble("volume"))),
         };
         speaker.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextBrush");
-        panel.Children.Add(speaker);
+        // 点喇叭直接静音（音量为 0），再点恢复静音前音量
+        var speakerBtn = new Button
+        {
+            Content = speaker, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(6, 4, 6, 4),
+            MinHeight = 24, HorizontalAlignment = HorizontalAlignment.Center,
+            ToolTip = L.T(_mpv.GetDouble("volume") <= 0 ? "恢复音量" : "静音"),
+        };
+        speakerBtn.Click += (_, _) =>
+        {
+            ToggleMute();
+            double v = _mpv.GetDouble("volume");
+            slider.Value = v;
+            number.Text = ((int)v).ToString();
+            speaker.Data = FrozenGeometry(VolumeIconData(v));
+            speakerBtn.ToolTip = L.T(v <= 0 ? "恢复音量" : "静音");
+        };
+        panel.Children.Add(speakerBtn);
         popup.Child = ThemedPopupBorder(panel);
         popup.IsOpen = true;
+    }
+
+    private static string VolumeIconData(double volume) => volume <= 0
+        ? "M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9.5 L21,14.5 M21,9.5 L17,14.5"
+        : "M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15";
+
+    private void ToggleMute()
+    {
+        double current = _mpv.GetDouble("volume");
+        if (current > 0)
+        {
+            _volumeBeforeMute = current;
+            SetVolume(0);
+        }
+        else
+        {
+            SetVolume(_volumeBeforeMute > 0 ? _volumeBeforeMute : 100);
+        }
     }
 
     private void SetVolume(double value, bool prompt = true)
     {
         value = Math.Clamp(value, 0, 500);
+        _mpv.SetBool("mute", false);
         _mpv.SetDouble("volume", value);
         TxtVolume.Text = ((int)value).ToString();
+        PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(value));
         if (prompt) Prompt($"音量 {(int)value}");
     }
 
@@ -2546,7 +2585,7 @@ public partial class MainWindow : Window
             case "暂停/播放": TogglePause(); break;
             case "全屏播放": ToggleFullscreen(); break;
             case "无边框（只展示视频）": if (_borderless) ExitBorderless(); else EnterBorderless(); break;
-            case "静音": _mpv.SetBool("mute", !_mpv.GetBool("mute")); break;
+            case "静音": ToggleMute(); break;
             case "上一个视频": PlayIndex(_currentIndex - 1); break;
             case "下一个视频": PlayIndex(_currentIndex + 1); break;
             case "打开菜单": break; // 由右键时序处理
@@ -2692,7 +2731,7 @@ public partial class MainWindow : Window
             case "音轨": OnAudioMenu(BtnAudio, new RoutedEventArgs()); break;
             case "倍速面板": OnSpeedPanel(this, new RoutedEventArgs()); break;
             case "媒体信息": ToggleTabOverlay(); break;
-            case "静音": _mpv.SetBool("mute", !_mpv.GetBool("mute")); break;
+            case "静音": ToggleMute(); break;
             case "旋转画面": SetRotate(_rotate + 90); break;
             case "添加文件": OnAddFiles(this, new RoutedEventArgs()); break;
             case "打开文件夹": OnOpenFolder(this, new RoutedEventArgs()); break;
