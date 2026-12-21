@@ -87,6 +87,7 @@ public sealed class MpvHost : HwndHost
     private SubclassProcDelegate? _subProc; // 必须保活，否则回调被回收崩溃
 
     public bool ShowEmpty { get; private set; } = true;
+    public bool ShowCover { get; private set; } // 最小化还原主题色遮挡（设置开启时）
     private string _emptyTitle = "暂无播放内容";
     private string _emptySub = "将视频文件或文件夹拖入窗口，或点击下方按钮添加";
     private int _bg = 0x000000, _text = 0xEAE8E8, _muted = 0xA19B9A, _accent = 0xF6823B;
@@ -100,6 +101,34 @@ public sealed class MpvHost : HwndHost
 
     /// <summary>宿主与 mpv 子窗尺寸同步 + 全窗失效重绘：最小化还原/退出全屏后
     /// 子窗尺寸若没跟上会出现白屏、小黑条或画面重复，必须强制对齐并重绘。</summary>
+    /// <summary>强制 mpv 子窗重绘当前帧（尺寸没变也要画）：最小化还原后
+    /// vo 表面已失效，只同步尺寸不失效重绘就会白屏/黑屏，点播放才恢复。</summary>
+    public void ForceRedraw()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        AttachToMpvChild();
+        if (!ShowEmpty && !ShowCover && _mpvChild != IntPtr.Zero)
+        {
+            InvalidateRect(_mpvChild, IntPtr.Zero, false);
+            UpdateWindow(_mpvChild);
+        }
+        InvalidateRect(_hwnd, IntPtr.Zero, false);
+        UpdateWindow(_hwnd);
+    }
+
+    /// <summary>主题色遮挡画面开关：开启隐藏视频只露主题背景，关闭恢复视频并重绘。</summary>
+    public void SetCover(bool cover)
+    {
+        ShowCover = cover;
+        if (cover) { HideMpvChild(); if (_hwnd != IntPtr.Zero) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); } }
+        else if (!ShowEmpty)
+        {
+            AttachToMpvChild();
+            if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5);
+            SyncAndRedraw(); ForceRedraw();
+        }
+    }
+
     public void SyncAndRedraw()
     {
         if (_hwnd == IntPtr.Zero) return;
@@ -121,7 +150,7 @@ public sealed class MpvHost : HwndHost
                 // 尺寸没变（如中键无边框画面原样）绝不强制重画：流畅第一，不闪动
                 return true;
             }, IntPtr.Zero);
-        if (ShowEmpty) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); }
+        if (ShowEmpty || ShowCover) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); }
     }
 
     public void RefreshEmpty()
@@ -131,14 +160,14 @@ public sealed class MpvHost : HwndHost
 
     public void SetEmpty(string title, string sub)
     {
-        _emptyTitle = title; _emptySub = sub; ShowEmpty = true;
+        _emptyTitle = title; _emptySub = sub; ShowEmpty = true; ShowCover = false;
         HideMpvChild();
         if (_hwnd != IntPtr.Zero) InvalidateRect(_hwnd, IntPtr.Zero, true);
     }
 
     public void HideEmpty()
     {
-        ShowEmpty = false;
+        ShowEmpty = false; ShowCover = false;
         AttachToMpvChild();
         if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5); // SW_SHOW
         SyncAndRedraw(); // 不擦除宿主背景，避免先白后画闪一下
@@ -168,7 +197,7 @@ public sealed class MpvHost : HwndHost
             IntPtr orig = SetWindowLongPtr(t, -4, Marshal.GetFunctionPointerForDelegate(_subProc));
             if (orig != IntPtr.Zero) _origProcs[t] = orig;
         }
-        if (ShowEmpty && _mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0);
+        if ((ShowEmpty || ShowCover) && _mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0);
     }
 
     private static bool IsMouseMsg(int msg) =>
@@ -295,6 +324,7 @@ public partial class MainWindow : Window
     private int _pendingIndex = -1;
     private bool _suppressNextClickUp;
     private bool _playlistVisible = true;
+    private DateTime _suppressFitUntil = DateTime.MinValue; // 播放列表切换后短暂禁止比例适配，防连环收缩
     private string _lastResolution = "";
     private bool? _lastPaused;
     private int _refreshCount;
@@ -380,8 +410,14 @@ public partial class MainWindow : Window
         };
         StateChanged += (_, _) =>
         {
-            // 最小化还原/最大化/还原后强制同步子窗尺寸并重绘当前帧，消除白屏/黑条/重复画面
-            if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
+            bool restoredFromMin = _lastWindowState == WindowState.Minimized &&
+                                   WindowState != WindowState.Minimized;
+            if (restoredFromMin && _currentIndex >= 0 && !_host.ShowEmpty)
+            {
+                if (_s.MinimizeCover) _host.SetCover(true); // 开启遮挡：主题色盖住画面，点播放恢复
+                else { ScheduleRedraw(); ForceVideoRedraw(); } // 关闭遮挡：直接重绘视频，不白屏/黑屏
+            }
+            else if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
                 ScheduleRedraw();
             _lastWindowState = WindowState;
             MaxIcon.Data = Geometry.Parse(
@@ -729,7 +765,7 @@ public partial class MainWindow : Window
             {
                 if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
                 double want = dw / dh, have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo();
+                if (Math.Abs(want - have) / want > 0.03) FitWindowToVideo(); // 3% 容差，工具栏换行小偏差不反复适配
             }
         }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
@@ -767,6 +803,14 @@ public partial class MainWindow : Window
     private void OnPlayPause(object sender, RoutedEventArgs e) => TogglePause();
     private void TogglePause()
     {
+        if (_host.ShowCover) // 遮挡状态点播放：先揭开遮挡恢复视频，不误暂停
+        {
+            _host.SetCover(false);
+            _mpv.SetBool("pause", false);
+            ForceVideoRedraw();
+            RefreshUi();
+            return;
+        }
         if (_mpv.GetBool("eof-reached")) // 播完停在结尾时按播放从头播
         {
             _mpv.SeekAbsolute(0);
@@ -1328,8 +1372,22 @@ public partial class MainWindow : Window
 
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
-        _playlistVisible = !_playlistVisible;
+        // 稳定第一：切换播放列表时窗口宽度同步增减列表宽，视频画面尺寸不变；
+        // 否则画面比例被打乱，周期比例适配会连环收缩窗口到极窄。切换后短暂禁止适配。
+        _suppressFitUntil = DateTime.Now.AddSeconds(2);
+        bool show = !_playlistVisible;
+        if (!_fullscreen && !_borderless && WindowState == WindowState.Normal)
+        {
+            var work = SystemParameters.WorkArea;
+            double minW = show ? 560 : 360;
+            double newW = Math.Clamp(Width + (show ? 231 : -231), minW, Math.Max(minW, work.Width));
+            MinWidth = minW; // 最小尺寸保护：列表显示时窗口不许窄到挤压视频列
+            Width = newW;
+            Left = Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - newW));
+        }
+        _playlistVisible = show;
         ApplyPlaylistVisibility();
+        ScheduleRedraw();
     }
     private void ApplyPlaylistVisibility()
     {
@@ -1404,6 +1462,28 @@ public partial class MainWindow : Window
         {
             if (WindowState != WindowState.Minimized) _host.SyncAndRedraw();
         });
+    }
+
+    /// <summary>最小化还原强制出帧：失效重绘子窗，稍后再补一次（vo 表面重建有延迟）；
+    /// 暂停时 exact seek 到当前位置确保当前帧画出来。播放中不 seek，不卡顿。</summary>
+    private void ForceVideoRedraw()
+    {
+        if (!_mpvReady || _currentIndex < 0) return;
+        _host.ForceRedraw();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (WindowState == WindowState.Minimized || _host.ShowCover) return;
+            _host.ForceRedraw();
+            if (_mpv.GetBool("pause"))
+            {
+                double pos = _mpv.GetDouble("time-pos");
+                if (pos > 0) _mpv.Command("seek",
+                    pos.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+exact");
+            }
+        };
+        t.Start();
     }
 
     // 最大化限制在当前显示器工作区（任务栏上方），底栏不被任务栏挡住；
@@ -2084,6 +2164,7 @@ public partial class MainWindow : Window
     {
         if (!_s.FitWindowToVideo || _fullscreen || _borderless ||
             WindowState != WindowState.Normal || _currentIndex < 0) return;
+        if (DateTime.Now < _suppressFitUntil) return; // 播放列表刚切换，布局未稳不适配
         double dw = _mpv.GetDouble("dwidth"), dh = _mpv.GetDouble("dheight");
         if (dw <= 0 || dh <= 0)
         {
@@ -2102,7 +2183,7 @@ public partial class MainWindow : Window
         double videoH = videoW / aspect;
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = videoW + chromeW, newH = videoH + chromeH;
-        MinWidth = 360; MinHeight = 300; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
+        MinWidth = _playlistVisible ? 560 : 360; MinHeight = 300; // 列表显示时保护最小宽，不被挤成极窄 // 竖屏窗口可以窄，不被最小尺寸顶出黑边
         if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
         double cx = Left + Width / 2, cy = Top + Height / 2;
         Width = newW; Height = newH;
