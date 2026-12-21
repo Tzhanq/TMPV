@@ -82,8 +82,9 @@ public sealed class MpvPlayer : IDisposable
                 SetOption("pause", "yes");
                 SetOption("sub", "no");
                 SetOption("screenshot-format", "jpg");
-                SetOption("screenshot-jpeg-quality", "70");
-                SetOption("vd-lavc-threads", "2"); // 后台生成限线程，不抢主播放
+                SetOption("screenshot-jpeg-quality", "55");
+                SetOption("vd-lavc-threads", "1"); // 后台生成限线程，不抢主播放
+                SetOption("vf", "scale=320:-2"); // 缩略图小尺寸，生成更快
             }
             else
             {
