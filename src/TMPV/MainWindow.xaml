@@ -1,7 +1,7 @@
 <Window x:Class="TMPV.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TMPV" Width="1180" Height="700" MinWidth="480" MinHeight="300"
+        Title="TMPV" Width="1180" Height="700" MinWidth="480" MinHeight="300" ShowInTaskbar="True"
         WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="False"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver"
@@ -26,7 +26,8 @@
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="1"/>
-        <ColumnDefinition x:Name="TopRightColumn" Width="230"/>
+        <ColumnDefinition x:Name="TopRightColumn" Width="90"/>
+        <ColumnDefinition x:Name="WindowButtonsColumn" Width="130"/>
       </Grid.ColumnDefinitions>
       <!-- 左块：菜单+TMPV+文件名+分辨率·解码（窄时分辨率换第二行）；分界仅隐形布局界限，不画竖线 -->
       <!-- 四角内退统一 10：顶栏左右、底栏左右、播放列表底部同一对齐线 -->
@@ -59,8 +60,8 @@
       </Grid>
       <!-- 右块：图标间距放宽，距右边缘留边距，任何宽度完整显示 -->
       <WrapPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
-                  HorizontalAlignment="Right" Margin="0,0,10,0">
-<Button x:Name="BtnTheme" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
+                  HorizontalAlignment="Right" Margin="0">
+        <Button x:Name="BtnTheme" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
           <Path x:Name="ThemeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"/>
         </Button>
@@ -76,6 +77,10 @@
           <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M3,4 L21,4 L21,20 L3,20 Z M15,4 L15,20"/>
         </Button>
+      </WrapPanel>
+      <!-- 置顶/最小化/最大化/关闭：绝对固定右上角，任何比例/列表显隐都不移位 -->
+      <StackPanel x:Name="WindowButtonsPanel" Grid.Column="3" Orientation="Horizontal"
+                  VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,10,0">
         <Button x:Name="BtnPin" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="窗口置顶" Click="OnPin">
           <Path x:Name="PinIcon" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" StrokeLineJoin="Round" Data="M9,4 L15,4 L14,11 L17,14 L7,14 L10,11 Z M12,14 L12,21"/>
@@ -92,7 +97,7 @@
           <Path Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M5,5 L19,19 M19,5 L5,19"/>
         </Button>
-            </WrapPanel>
+      </StackPanel>
     </Grid>
 
     <!-- 二级主体容器：左视频列 + 右播放列表整高 -->
@@ -279,5 +284,11 @@
         </Grid>
       </Grid>
     </Grid>
+    <!-- 全屏覆盖容器走 Popup 独立顶层窗口：原生视频子窗有空域限制，
+         普通 WPF 覆盖层会被视频画面盖住看不见；Popup 才能真正浮在画面上 -->
+    <Popup x:Name="FullscreenBarPopup" PlacementTarget="{Binding ElementName=RootGrid}"
+           Placement="RelativePoint" StaysOpen="True" AllowsTransparency="False"/>
+    <Popup x:Name="FullscreenPlaylistPopup" PlacementTarget="{Binding ElementName=RootGrid}"
+           Placement="RelativePoint" StaysOpen="True" AllowsTransparency="False"/>
   </Grid>
 </Window>
