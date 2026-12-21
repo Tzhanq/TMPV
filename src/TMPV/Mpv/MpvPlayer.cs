@@ -26,16 +26,17 @@ public sealed class MpvPlayer : IDisposable
     private static extern int mpv_initialize(IntPtr ctx);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern void mpv_terminate_destroy(IntPtr ctx);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    private static extern int mpv_set_option_string(IntPtr ctx, string name, string value);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    private static extern int mpv_set_property_string(IntPtr ctx, string name, string value);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    private static extern IntPtr mpv_get_property_string(IntPtr ctx, string name);
+    // mpv 接口全部是 UTF-8，禁止 Ansi 封送（中文路径/字幕名会被弄坏）
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int mpv_set_option_string(IntPtr ctx, byte[] name, byte[] value);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int mpv_set_property_string(IntPtr ctx, byte[] name, byte[] value);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr mpv_get_property_string(IntPtr ctx, byte[] name);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern void mpv_free(IntPtr data);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-    private static extern int mpv_command_string(IntPtr ctx, string args);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int mpv_command(IntPtr ctx, IntPtr[] args);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr mpv_wait_event(IntPtr ctx, double timeout);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -82,6 +83,12 @@ public sealed class MpvPlayer : IDisposable
             {
                 SetOption("wid", windowHandle.ToInt64().ToString());
                 SetOption("vo", "gpu");
+                SetOption("gpu-api", "d3d11");
+                SetOption("gpu-context", "d3d11");
+                // wid 嵌入子窗口时 flip 交换链会透明透出桌面/白底，必须用 blit 模式
+                SetOption("d3d11-flip", "no");
+                SetOption("alpha", "no");            // 不许画面带透明通道
+                SetOption("background", "#000000");  // 黑边/无画面处纯黑，不透桌面
             }
             SetOption("hwdec", "auto-safe");          // 硬解优先，不支持自动软解
             SetOption("osc", "no");                    // 不用 MPV 自带界面
@@ -133,20 +140,22 @@ public sealed class MpvPlayer : IDisposable
         }
     }
 
+    private static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s + "\0");
+
     public void SetOption(string name, string value)
     {
-        if (_handle != IntPtr.Zero) mpv_set_option_string(_handle, name, value);
+        if (_handle != IntPtr.Zero) mpv_set_option_string(_handle, Utf8(name), Utf8(value));
     }
 
     public void SetString(string name, string value)
     {
-        if (_handle != IntPtr.Zero) mpv_set_property_string(_handle, name, value);
+        if (_handle != IntPtr.Zero) mpv_set_property_string(_handle, Utf8(name), Utf8(value));
     }
 
     public string? GetString(string name)
     {
         if (_handle == IntPtr.Zero) return null;
-        IntPtr p = mpv_get_property_string(_handle, name);
+        IntPtr p = mpv_get_property_string(_handle, Utf8(name));
         if (p == IntPtr.Zero) return null;
         try { return Marshal.PtrToStringUTF8(p); }
         finally { mpv_free(p); }
@@ -164,36 +173,55 @@ public sealed class MpvPlayer : IDisposable
     public void SetDouble(string name, double value) =>
         SetString(name, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    public void Command(string args)
+    /// <summary>
+    /// 数组参数命令（mpv_command）：路径原样传给 mpv，空格、中文、#、括号都不会被
+    /// 当成命令语法解析。禁止再用字符串拼接命令传路径。
+    /// </summary>
+    public int Command(params string[] args)
     {
-        if (_handle != IntPtr.Zero) mpv_command_string(_handle, args);
+        if (_handle == IntPtr.Zero || args.Length == 0) return -1;
+        var ptrs = new IntPtr[args.Length + 1];
+        try
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                byte[] bytes = Utf8(args[i]);
+                ptrs[i] = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, ptrs[i], bytes.Length);
+            }
+            ptrs[args.Length] = IntPtr.Zero;
+            return mpv_command(_handle, ptrs);
+        }
+        finally
+        {
+            foreach (IntPtr ptr in ptrs)
+                if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+        }
     }
-
-    public static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     public bool LoadFile(string path)
     {
         if (_handle == IntPtr.Zero) return false;
-        return mpv_command_string(_handle, $"loadfile {Quote(path)} replace") >= 0;
+        return Command("loadfile", path, "replace") >= 0;
     }
     public void SeekRelative(double seconds) =>
-        Command($"seek {seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} relative");
+        Command("seek", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), "relative");
     public void SeekAbsolute(double seconds) =>
-        Command($"seek {seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} absolute");
+        Command("seek", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute");
     public void FrameStep() => Command("frame-step");
     public void FrameBackStep() => Command("frame-back-step");
 
     /// <summary>按原始视频分辨率截图到文件（mpv screenshot 的 video 模式）。</summary>
-    public void ScreenshotToFile(string file) => Command($"screenshot-to-file {Quote(file)} video");
+    public void ScreenshotToFile(string file) => Command("screenshot-to-file", file, "video");
 
     /// <summary>纯文字叠加层（Tab 媒体信息）：用 MPV 原生 OSD/ASS，无窗口无框。</summary>
     public void ShowOverlayText(string text)
     {
         string ass = "{\\an7\\fs20\\bord1\\shad1}" + text.Replace("\n", "\\N");
-        Command($"osd-overlay 1 ass-events {Quote(ass)}");
+        Command("osd-overlay", "1", "ass-events", ass);
     }
-    public void HideOverlay() => Command("osd-overlay 1 none \"\"");
-    public void ShowOsd(string text) => Command($"show-text {Quote(text)} 900");
+    public void HideOverlay() => Command("osd-overlay", "1", "none", "");
+    public void ShowOsd(string text) => Command("show-text", text, "900");
 
     public JsonElement? GetJson(string name)
     {
