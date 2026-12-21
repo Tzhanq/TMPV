@@ -320,7 +320,8 @@ public partial class MainWindow : Window
     private int _pendingIndex = -1;
     private bool _suppressNextClickUp;
     private bool _playlistVisible = true;
-    private DateTime _suppressFitUntil = DateTime.MinValue; // 播放列表切换后短暂禁止比例适配，防连环收缩
+    private DateTime _suppressFitUntil = DateTime.MinValue;
+    private bool _eofHandled; // keep-open=yes 时 mpv 不发 END_FILE，靠 eof-reached 轮询触发播放模式 // 播放列表切换后短暂禁止比例适配，防连环收缩
     private string _lastResolution = "";
     private bool? _lastPaused;
     private int _refreshCount;
@@ -608,6 +609,7 @@ public partial class MainWindow : Window
         if (index < 0 || index >= _playlist.Count) return;
         if (!_mpvReady) { _pendingIndex = index; _currentIndex = index; return; }
         SaveResume();
+        _eofHandled = false;
         _currentIndex = index;
         _suppressPlaylistSelection = true;
         PlaylistBox.SelectedIndex = index;
@@ -687,6 +689,8 @@ public partial class MainWindow : Window
 
     private void OnEndOfFile()
     {
+        if (_eofHandled) return;
+        _eofHandled = true;
         switch (_s.PlayMode)
         {
             case "单曲循环": PlayIndex(_currentIndex); break;
@@ -695,8 +699,9 @@ public partial class MainWindow : Window
                 _mpv.SetBool("pause", true); // 这个视频播完就暂停，不跳下一首
                 Prompt("播完暂停");
                 break;
-            default: // 顺序播放
+            default: // 顺序播放：下一首；最后一首播完停止，不回第一首
                 if (_currentIndex + 1 < _playlist.Count) PlayIndex(_currentIndex + 1);
+                else _mpv.SetBool("pause", true);
                 break;
         }
     }
@@ -730,6 +735,9 @@ public partial class MainWindow : Window
                 ? "M8,5 L19,12 L8,19 Z"
                 : "M7,5 L10,5 L10,19 L7,19 Z M14,5 L17,5 L17,19 L14,19 Z");
         }
+        // keep-open=yes 时 END_FILE 不触发，四种模式靠 eof-reached 边沿检测区分
+        if (dur > 0 && pos >= dur - 0.35 && _mpv.GetBool("eof-reached")) OnEndOfFile();
+        else if (dur > 0 && pos < dur - 1) _eofHandled = false; // 拖回中间后可再次触发
         if (!_seeking && dur > 0)
         {
             Progress.Maximum = dur;
@@ -762,7 +770,7 @@ public partial class MainWindow : Window
             {
                 if (_rotate is 90 or 270) (dw, dh) = (dh, dw);
                 double want = dw / dh, have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.03) FitWindowToVideo(); // 3% 容差，工具栏换行小偏差不反复适配
+                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo(); // 1% 容差，4:3 等比例黑边不残留
             }
         }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
@@ -2200,8 +2208,11 @@ public partial class MainWindow : Window
         double videoW = Math.Min(_host.ActualWidth, maxVideoW);
         double videoH = videoW / aspect;
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
+        double minW = _playlistVisible ? 560 : 360;
+        if (videoW + chromeW < minW) { videoW = minW - chromeW; videoH = videoW / aspect; }
+        if (videoH + chromeH < 300) { videoH = 300 - chromeH; videoW = videoH * aspect; }
         double newW = videoW + chromeW, newH = videoH + chromeH;
-        MinWidth = _playlistVisible ? 560 : 360; MinHeight = 300; // 列表显示时保护最小宽，不被挤成极窄 // 竖屏窗口可以窄，不被最小尺寸顶出黑边
+        MinWidth = minW; MinHeight = 300; // 列表显示时保护最小宽，不被挤成极窄 // 竖屏窗口可以窄，不被最小尺寸顶出黑边
         if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return; // 竖屏窗口可以窄，不被最小尺寸顶出黑边
         double cx = Left + Width / 2, cy = Top + Height / 2;
         Width = newW; Height = newH;
