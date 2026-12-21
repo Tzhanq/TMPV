@@ -1195,7 +1195,7 @@ public partial class MainWindow : Window
             _mpv.SetString("sub-auto", _s.SameNameSubtitle ? "exact" : "no");
             _mpv.SetString("audio-device", _s.AudioDevice);
         }
-        if (!_s.FitWindowToVideo) { MinWidth = 720; MinHeight = 450; }
+        if (!_s.FitWindowToVideo) { MinWidth = 480; MinHeight = 300; } // 横竖屏统一最小尺寸一套逻辑
         FitWindowToVideo();
     }
 
@@ -1216,15 +1216,15 @@ public partial class MainWindow : Window
             {
                 _playlistWidthBeforeHide = Width;
                 double videoW = VideoColumn.ActualWidth > 0 ? VideoColumn.ActualWidth : Width - 231;
-                MinWidth = Math.Min(300, videoW); // 最小宽不许顶住收缩（极窄 bug 根源）
-                Width = Math.Max(300, videoW);
+                MinWidth = Math.Min(480, videoW); // 统一最小宽不许顶住收缩（极窄 bug 根源）
+                Width = videoW;
             }
             else
             {
                 double target = double.IsNaN(_playlistWidthBeforeHide)
                     ? Width + 231 : _playlistWidthBeforeHide;
                 _playlistWidthBeforeHide = double.NaN;
-                MinWidth = Math.Min(560, target);
+                MinWidth = Math.Min(480, target);
                 Width = target;
             }
         }
@@ -1427,13 +1427,12 @@ public partial class MainWindow : Window
         // 非视频占位（顶栏+底栏+播放列表等）：拖动中布局换行会变，每条消息取当前值实时修正
         double chromeW = Math.Max(0, ActualWidth - _host.ActualWidth) * sx;
         double chromeH = Math.Max(0, ActualHeight - _host.ActualHeight) * sy;
-        double minW = Math.Max(200 * sx, MinWidth * sx);
-        double minH = Math.Max(150 * sy, MinHeight * sy);
-        // 等比例下的有效最小尺寸：另一边也不能低于最小值，拖动边到此为止不再缩
-        minW = Math.Max(minW, chromeW + Math.Max(50, minH - chromeH) * aspect);
-        minH = Math.Max(minH, chromeH + Math.Max(50, minW - chromeW) / aspect);
         double startW = _sizingStart.Right - _sizingStart.Left;
         double startH = _sizingStart.Bottom - _sizingStart.Top;
+        // 横屏竖屏一套逻辑：统一最小 480×300（已小于则以当前为准），
+        // 不按比例反推另一边最小值堵住缩小，任何比例都能缩小放大
+        double minW = Math.Min(480 * sx, startW);
+        double minH = Math.Min(300 * sy, startH);
         // 工作区上限（物理像素）：放大不许超出，超出把拖动边收回保持比例
         double maxW = double.MaxValue, maxH = double.MaxValue;
         IntPtr monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
@@ -1905,13 +1904,11 @@ public partial class MainWindow : Window
         double videoW = Math.Min(Math.Min(_host.ActualWidth, maxVideoW),
                                  Math.Min(_host.ActualHeight, maxVideoH) * aspect);
         double videoH = videoW / aspect;
-        double minW = _playlistVisible ? 560 : 360;
-        if (videoW + chromeW < minW) { videoW = minW - chromeW; videoH = videoW / aspect; }
-        if (videoH + chromeH < 300) { videoH = 300 - chromeH; videoW = videoH * aspect; }
         if (videoW > maxVideoW) { videoW = maxVideoW; videoH = videoW / aspect; }
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = videoW + chromeW, newH = videoH + chromeH;
-        MinWidth = Math.Min(minW, newW); MinHeight = Math.Min(300, newH); // 最小尺寸不许顶出黑边
+        // 横竖屏统一最小 480×300 一套逻辑，不按列表/比例分套、不为最小尺寸反放大画面
+        MinWidth = Math.Min(480, newW); MinHeight = Math.Min(300, newH);
         if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return;
         double cx = Left + Width / 2, cy = Top + Height / 2;
         double oldLeft = Left, oldTop = Top;
