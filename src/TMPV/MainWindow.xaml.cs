@@ -313,6 +313,9 @@ public partial class MainWindow : Window
         _host.Drop += OnDrop;
         _host.DragOver += OnDragOver;
         Loaded += OnLoaded;
+        SourceInitialized += (_, _) =>
+            System.Windows.Interop.HwndSource.FromHwnd(
+                new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(MaximizeHook);
         BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏时鼠标在底部栏上保持显示
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
@@ -1227,6 +1230,43 @@ public partial class MainWindow : Window
         Prompt(Topmost ? "已置顶" : "已取消置顶");
     }
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    // 最大化限制在当前显示器工作区（任务栏上方），底栏不被任务栏挡住；
+    // WindowStyle=None + WindowChrome 时系统默认会铺满整屏，必须自己处理
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public PointNative Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointNative { public int X, Y; }
+    private IntPtr MaximizeHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != 0x0024 || _fullscreen || _borderless) return IntPtr.Zero; // WM_GETMINMAXINFO
+        try
+        {
+            IntPtr monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info)) return IntPtr.Zero;
+            var mmi = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            mmi.MaxPosition = new PointNative
+            {
+                X = info.Work.Left - info.Monitor.Left,
+                Y = info.Work.Top - info.Monitor.Top,
+            };
+            mmi.MaxSize = new PointNative
+            {
+                X = info.Work.Right - info.Work.Left,
+                Y = info.Work.Bottom - info.Work.Top,
+            };
+            mmi.MaxTrackSize = mmi.MaxSize;
+            Marshal.StructureToPtr(mmi, lParam, false);
+            handled = true;
+        }
+        catch { /* 取不到工作区时交回系统 */ }
+        return IntPtr.Zero;
+    }
+
     private void OnMaximize(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnClose(object sender, RoutedEventArgs e) => Close();
