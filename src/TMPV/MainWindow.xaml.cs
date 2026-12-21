@@ -612,7 +612,7 @@ public partial class MainWindow : Window
         if (_s.KeyboardPrompt) _mpv.ShowOsd(L.Prompt(text), ms);
     }
     // 暂停/播放提示：不用 mpv 自带暂停 OSD（不准确又常驻），
-    // 以底栏实际状态为准，只显示一下（600ms）立马消失
+    // 以真实播放情况为准（mpv pause 实际值），OSD 与底栏都按真实状态同步，只显示一下（600ms）立马消失
     private void PromptPlayState() => Prompt(_mpv.GetBool("pause") ? "暂停" : "播放", 600);
 
     // ---------- 工具栏 ----------
@@ -635,7 +635,7 @@ public partial class MainWindow : Window
         }
         else _mpv.SetBool("pause", !_mpv.GetBool("pause"));
         RefreshUi();
-        PromptPlayState(); // 与底栏播放/暂停图标同一实际状态，短暂显示不常驻
+        PromptPlayState(); // OSD 与底栏都按真实播放状态同步，短暂显示不常驻
     }
     private void OnPrev(object sender, RoutedEventArgs e) => PlayIndex(_currentIndex - 1);
     private void OnNext(object sender, RoutedEventArgs e) => PlayIndex(_currentIndex + 1);
