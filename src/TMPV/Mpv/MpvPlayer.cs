@@ -65,6 +65,12 @@ public sealed class MpvPlayer : IDisposable
 
     private void InitializeCore(IntPtr windowHandle, bool headless)
     {
+        if (!headless && windowHandle == IntPtr.Zero)
+        {
+            // wid=0 时画面进不了窗口（只有声音），绝不允许这样初始化
+            InitError = "视频窗口句柄尚未就绪（wid=0），已阻止初始化。";
+            return;
+        }
         try
         {
             _handle = mpv_create();
