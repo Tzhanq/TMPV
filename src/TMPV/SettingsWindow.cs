@@ -17,6 +17,7 @@ public sealed class SettingsWindow : Window
     private readonly StackPanel _content = new() { Margin = new Thickness(16, 6, 16, 14) };
     private readonly List<Button> _navButtons = new();
     private string _page = "外观";
+    private readonly string _snapshot = System.Text.Json.JsonSerializer.Serialize(App.Settings);
 
     public SettingsWindow(MainWindow main)
     {
@@ -62,11 +63,27 @@ public sealed class SettingsWindow : Window
         var restore = new Button { Content = "恢复默认", Padding = new Thickness(14, 6, 14, 6) };
         restore.Click += (_, _) =>
         {
-            _s.Shortcuts = AppSettings.DefaultShortcuts();
+            var keepRecent = _s.RecentFiles; var keepResume = _s.ResumePositions;
+            var fresh = new AppSettings();
+            foreach (var prop in typeof(AppSettings).GetProperties())
+                if (prop.CanWrite) prop.SetValue(_s, prop.GetValue(fresh));
+            _s.RecentFiles = keepRecent; _s.ResumePositions = keepResume;
+            _s.Save(); _main.ApplyTheme();
             ShowPage(_page);
         };
         var cancel = new Button { Content = "取消", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
-        cancel.Click += (_, _) => Close();
+        cancel.Click += (_, _) =>
+        {
+            // 取消 = 还原打开设置前的全部设置
+            var old = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(_snapshot);
+            if (old != null)
+            {
+                foreach (var prop in typeof(AppSettings).GetProperties())
+                    if (prop.CanWrite) prop.SetValue(_s, prop.GetValue(old));
+                _s.Save(); _main.ApplyTheme();
+            }
+            Close();
+        };
         var save = new Button { Content = "保存", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
             Background = (Brush)Application.Current.Resources["AccentBrush"], Foreground = Brushes.White };
         save.Click += (_, _) => { _s.Save(); _main.ApplyTheme(); Close(); };
@@ -82,7 +99,10 @@ public sealed class SettingsWindow : Window
         _page = page;
         foreach (var b in _navButtons)
             b.Background = (string)b.Content == page
-                ? new SolidColorBrush(Color.FromRgb(0x1D, 0x2A, 0x3D)) : Brushes.Transparent;
+                ? (Brush)Application.Current.Resources["HoverBrush"] : Brushes.Transparent;
+            b.Foreground = (string)b.Content == page
+                ? (Brush)Application.Current.Resources["AccentBrush"]
+                : (Brush)Application.Current.Resources["TextBrush"];
         _content.Children.Clear();
         switch (page)
         {
@@ -250,8 +270,11 @@ public sealed class SettingsWindow : Window
 
         Group("系统");
         var assoc = new Button { Content = "设为默认播放器", HorizontalAlignment = HorizontalAlignment.Left };
-        assoc.Click += (_, _) => Process.Start(new ProcessStartInfo("ms-settings:defaultapps")
-            { UseShellExecute = true });
+        assoc.Click += (_, _) =>
+        {
+            RegisterFileAssociation();
+            Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true });
+        };
         Row("文件关联", assoc);
         Note("注：点击后将打开 Windows「默认应用」页面，由用户完成最后一步确认。");
     }
@@ -278,11 +301,13 @@ public sealed class SettingsWindow : Window
             {
                 string captured = binding;
                 bool conflict = counts.GetValueOrDefault(binding) > 1;
-                var chip = new Button { Content = binding + " ✕", FontSize = 11,
+                string display = binding.Replace("OemOpenBrackets", "[").Replace("OemCloseBrackets", "]")
+                    .Replace("OemComma", ",").Replace("OemPeriod", ".");
+                var chip = new Button { Content = display + " ✕", FontSize = 11,
                     Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(7, 3, 7, 3),
                     BorderBrush = conflict ? Brushes.Red : Brushes.Gray, BorderThickness = new Thickness(1),
                     Foreground = conflict ? Brushes.Red : (Brush)Application.Current.Resources["TextBrush"],
-                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留" : "点击重新录制，✕ 删除此绑定" };
+                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留。左键重录，右键删除" : "左键重新录制，右键删除此绑定" };
                 chip.Click += (_, _) => RecordBinding(action, captured);
                 chip.MouseRightButtonUp += (_, _) =>
                 {
@@ -364,6 +389,27 @@ public sealed class SettingsWindow : Window
         Row("保存位置", folderRow);
         Row("图片格式", Combo(new[] { "PNG", "JPG" }, _s.ExportFormat, v => _s.ExportFormat = v));
         Note("注：导出与复制均按视频原始分辨率及画质处理，不按窗口缩放尺寸处理。文件名按「视频名_时间点」自动生成，不覆盖已有文件。");
+    }
+
+    // 注册 TMPV 为视频打开方式（最终默认由用户在 Windows 页确认）
+    private static void RegisterFileAssociation()
+    {
+        try
+        {
+            string exe = Process.GetCurrentProcess().MainModule?.FileName ?? "";
+            if (string.IsNullOrEmpty(exe)) return;
+            using var prog = Registry.CurrentUser.CreateSubKey(@"Software\Classes\TMPV.Video");
+            prog.SetValue("", "TMPV 视频");
+            using var cmd = prog.CreateSubKey(@"shell\open\command");
+            cmd.SetValue("", $"\"{exe}\" \"%1\"");
+            using var caps = Registry.CurrentUser.CreateSubKey(
+                @"Software\TMPV\Capabilities\FileAssociations");
+            foreach (string ext in new[] { ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg", ".rmvb" })
+                caps.SetValue(ext, "TMPV.Video");
+            using var reg = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications");
+            reg.SetValue("TMPV", @"Software\TMPV\Capabilities");
+        }
+        catch { /* 注册失败仍打开 Windows 页 */ }
     }
 
     private void BuildAbout()
