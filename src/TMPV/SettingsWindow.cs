@@ -173,7 +173,7 @@ public sealed class SettingsWindow : Window
         for (int i = 0; i < cells.Length; i++)
         {
             var cell = new Grid { Margin = new Thickness(0, 0, i == 0 ? 18 : 0, 0) };
-            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) }); // 与单行 Row 标签列同宽，所有框左边缘对齐
             cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             cell.Children.Add(new TextBlock { Text = L.T(cells[i].Label), VerticalAlignment = VerticalAlignment.Center });
             Grid.SetColumn(cells[i].Control, 1);
@@ -338,6 +338,7 @@ public sealed class SettingsWindow : Window
             ("键盘媒体键", _s.MediaKeys, v => _s.MediaKeys = v),
             ("键盘行为提示", _s.KeyboardPrompt, v => _s.KeyboardPrompt = v),
             ("画面比例跟随视频", _s.FitWindowToVideo, v => _s.FitWindowToVideo = v),
+            ("最小化遮挡画面", _s.MinimizeCover, v => _s.MinimizeCover = v),
         };
         for (int i = 0; i < toggles.Length; i++)
         {
@@ -356,6 +357,7 @@ public sealed class SettingsWindow : Window
         }
         _content.Children.Add(grid);
         Note("注：画面比例跟随视频开启时，窗口按视频比例等比例缩放，横屏/竖屏不留多余黑边。");
+        Note("注：最小化遮挡画面开启时，最小化再打开先显示主题色遮挡画面，点播放恢复视频；关闭时直接显示视频。");
 
         Group("系统");
         var assoc = new Button { Content = L.T("设为默认播放器"), HorizontalAlignment = HorizontalAlignment.Left };
@@ -392,7 +394,11 @@ public sealed class SettingsWindow : Window
                 bool conflict = counts.GetValueOrDefault(binding) > 1;
                 string display = binding.Replace("OemOpenBrackets", "[").Replace("OemCloseBrackets", "]")
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
+                bool singleKey = !binding.Contains('+');
                 var chip = new Button { Content = display, FontSize = 11,
+                    Width = singleKey ? 46 : double.NaN, MinWidth = 46, // 单键框全部同宽
+                    HorizontalContentAlignment = HorizontalAlignment.Center, // 字在框里居中
+                    VerticalContentAlignment = VerticalAlignment.Center,
                     Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1),
                     ToolTip = conflict ? L.T("快捷键冲突，可自行修改或保留。点击重新录制") : L.T("点击重新录制") };
                 if (conflict) { chip.BorderBrush = Brushes.Red; chip.Foreground = Brushes.Red; }
@@ -555,6 +561,18 @@ public sealed class SettingsWindow : Window
             t.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
             texts.Children.Add(t);
         }
+        var repoLink = new TextBlock
+        {
+            Text = L.T("GitHub 仓库") + "：github.com/Tzhanq/TMPV",
+            FontSize = 12, Margin = new Thickness(0, 12, 0, 0),
+            TextDecorations = TextDecorations.Underline,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "https://github.com/Tzhanq/TMPV",
+        };
+        repoLink.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        repoLink.MouseLeftButtonUp += (_, _) =>
+            Process.Start(new ProcessStartInfo("https://github.com/Tzhanq/TMPV") { UseShellExecute = true });
+        texts.Children.Add(repoLink);
         var aboutGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         aboutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         aboutGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
