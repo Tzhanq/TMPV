@@ -17,12 +17,13 @@ public sealed class SettingsWindow : Window
     private readonly StackPanel _content = new() { Margin = new Thickness(16, 6, 16, 14) };
     private readonly List<Button> _navButtons = new();
     private string _page = "外观";
+    private Button? _restoreBtn, _cancelBtn, _saveBtn;
     private readonly string _snapshot = System.Text.Json.JsonSerializer.Serialize(App.Settings);
 
     public SettingsWindow(MainWindow main)
     {
         _main = main;
-        Title = "TMPV 设置";
+        Title = L.English ? "TMPV Settings" : "TMPV 设置";
         Icon = IconHelper.Create();
         Width = 780; Height = 560;                 // 固定大小，六页同尺寸
         ResizeMode = ResizeMode.NoResize;
@@ -42,7 +43,7 @@ public sealed class SettingsWindow : Window
         foreach (string page in new[] { "外观", "播放", "快捷键", "鼠标", "导出", "关于" })
         {
             string captured = page;
-            var btn = new Button { Content = page, HorizontalContentAlignment = HorizontalAlignment.Left,
+            var btn = new Button { Content = L.T(page), Tag = page, HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 4) };
             btn.Click += (_, _) => ShowPage(captured);
             _navButtons.Add(btn);
@@ -62,7 +63,7 @@ public sealed class SettingsWindow : Window
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12) };
-        var restore = new Button { Content = "恢复默认", Padding = new Thickness(14, 6, 14, 6) };
+        var restore = _restoreBtn = new Button { Content = L.T("恢复默认"), Padding = new Thickness(14, 6, 14, 6) };
         restore.Click += (_, _) =>
         {
             var keepRecent = _s.RecentFiles; var keepResume = _s.ResumePositions;
@@ -70,10 +71,10 @@ public sealed class SettingsWindow : Window
             foreach (var prop in typeof(AppSettings).GetProperties())
                 if (prop.CanWrite) prop.SetValue(_s, prop.GetValue(fresh));
             _s.RecentFiles = keepRecent; _s.ResumePositions = keepResume;
-            _s.Save(); _main.ApplyTheme();
+            _s.Save(); L.Set(_s.Language); _main.ApplyTheme(); _main.ApplyLanguage(); RefreshChrome();
             ShowPage(_page);
         };
-        var cancel = new Button { Content = "取消", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
+        var cancel = _cancelBtn = new Button { Content = L.T("取消"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
         cancel.Click += (_, _) =>
         {
             // 取消 = 还原打开设置前的全部设置
@@ -82,11 +83,11 @@ public sealed class SettingsWindow : Window
             {
                 foreach (var prop in typeof(AppSettings).GetProperties())
                     if (prop.CanWrite) prop.SetValue(_s, prop.GetValue(old));
-                _s.Save(); _main.ApplyTheme();
+                _s.Save(); L.Set(_s.Language); _main.ApplyTheme(); _main.ApplyLanguage();
             }
             Close();
         };
-        var save = new Button { Content = "保存", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
+        var save = _saveBtn = new Button { Content = L.T("保存"), Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
             Foreground = Brushes.White };
         save.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
         save.Click += (_, _) => { _s.Save(); _main.ApplyTheme(); Close(); };
@@ -102,7 +103,7 @@ public sealed class SettingsWindow : Window
         _page = page;
         foreach (var b in _navButtons)
         {
-            bool selected = (string)b.Content == page;
+            bool selected = (string)b.Tag == page;
             if (selected) b.SetResourceReference(Button.BackgroundProperty, "HoverBrush");
             else b.Background = Brushes.Transparent;
             b.SetResourceReference(Button.ForegroundProperty, selected ? "AccentBrush" : "TextBrush");
@@ -119,11 +120,22 @@ public sealed class SettingsWindow : Window
         }
     }
 
+    /// <summary>语言切换后即时刷新设置窗外框文字（导航/底栏/标题）并重建当前页。</summary>
+    internal void RefreshChrome()
+    {
+        Title = L.English ? "TMPV Settings" : "TMPV 设置";
+        foreach (var b in _navButtons) b.Content = L.T((string)b.Tag);
+        if (_restoreBtn != null) _restoreBtn.Content = L.T("恢复默认");
+        if (_cancelBtn != null) _cancelBtn.Content = L.T("取消");
+        if (_saveBtn != null) _saveBtn.Content = L.T("保存");
+        ShowPage(_page);
+    }
+
     private void Group(string title)
     {
         var head = new TextBlock
         {
-            Text = title, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 14, 0, 6),
+            Text = L.T(title), FontWeight = FontWeights.Bold, Margin = new Thickness(0, 14, 0, 6),
         };
         head.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
         _content.Children.Add(head);
@@ -133,7 +145,7 @@ public sealed class SettingsWindow : Window
     {
         var note = new TextBlock
         {
-            Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11,
+            Text = L.T(text), TextWrapping = TextWrapping.Wrap, FontSize = 11,
             Margin = new Thickness(0, 8, 0, 0),
         };
         note.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
@@ -145,20 +157,28 @@ public sealed class SettingsWindow : Window
         var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+        grid.Children.Add(new TextBlock { Text = L.T(label), VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(control, 1);
         grid.Children.Add(control);
         _content.Children.Add(grid);
     }
 
+    private sealed class Opt
+    {
+        public required string Value { get; init; }
+        public override string ToString() => L.T(Value); // 显示随语言，保存值不变
+    }
+
     private ComboBox Combo(string[] options, string current, Action<string> onChange, double width = 220)
     {
-        // 选项框贴合内容宽度，不拉满整行
-        var combo = new ComboBox { ItemsSource = options, SelectedItem = current,
+        // 选项框贴合内容宽度，不拉满整行；显示文字翻译，内部值保持中文键
+        var items = options.Select(o => new Opt { Value = o }).ToList();
+        var combo = new ComboBox { ItemsSource = items,
             Width = width, HorizontalAlignment = HorizontalAlignment.Left };
+        combo.SelectedItem = items.FirstOrDefault(o => o.Value == current) ?? items.FirstOrDefault();
         combo.SelectionChanged += (_, _) =>
         {
-            if (combo.SelectedItem is string v) { onChange(v); _s.Save(); }
+            if (combo.SelectedItem is Opt o) { onChange(o.Value); _s.Save(); }
         };
         return combo;
     }
@@ -172,6 +192,8 @@ public sealed class SettingsWindow : Window
     private void BuildAppearance()
     {
         Group("主题");
+        Row("语言 / Language", Combo(new[] { "中文", "English" }, _s.Language,
+            v => { _s.Language = v; L.Set(v); _main.ApplyLanguage(); RefreshChrome(); }));
         Row("主题模式", Combo(new[] { "白天", "夜晚", "跟随系统" }, _s.ThemeMode,
             v => { _s.ThemeMode = v; _main.ApplyTheme(); }));
         var colors = new StackPanel { Orientation = Orientation.Horizontal };
@@ -184,7 +206,7 @@ public sealed class SettingsWindow : Window
             swatch.Click += (_, _) => { _s.AccentColor = captured; _s.Save(); _main.ApplyTheme(); };
             colors.Children.Add(swatch);
         }
-        var custom = new TextBox { Text = _s.AccentColor, Width = 86, ToolTip = "自定义颜色，如 #3B82F6，回车应用" };
+        var custom = new TextBox { Text = _s.AccentColor, Width = 86, ToolTip = L.T("自定义颜色，如 #3B82F6，回车应用") };
         custom.KeyDown += (_, e) =>
         {
             if (e.Key != Key.Enter) return;
@@ -200,16 +222,16 @@ public sealed class SettingsWindow : Window
 
         Group("背景图片（皮肤）");
         var bgRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var pick = new Button { Content = "选择图片", Margin = new Thickness(0, 0, 8, 0) };
+        var pick = new Button { Content = L.T("选择图片"), Margin = new Thickness(0, 0, 8, 0) };
         pick.Click += (_, _) =>
         {
-            var dlg = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png;*.bmp;*.webp" };
+            var dlg = new OpenFileDialog { Filter = L.T("图片|*.jpg;*.jpeg;*.png;*.bmp;*.webp") };
             if (dlg.ShowDialog() == true)
             {
                 _s.BackgroundImage = dlg.FileName; _s.Save(); _main.ApplyTheme();
             }
         };
-        var clear = new Button { Content = "清除背景" };
+        var clear = new Button { Content = L.T("清除背景") };
         clear.Click += (_, _) => { _s.BackgroundImage = ""; _s.Save(); _main.ApplyTheme(); };
         bgRow.Children.Add(pick); bgRow.Children.Add(clear);
         Row("背景图片", bgRow);
@@ -230,7 +252,7 @@ public sealed class SettingsWindow : Window
                 Width = 110, Height = 54, Margin = new Thickness(0, 0, 12, 0),
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(radius),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Child = new TextBlock { Text = label, HorizontalAlignment = HorizontalAlignment.Center,
+                Child = new TextBlock { Text = L.T(label), HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center },
             };
             card.SetResourceReference(Border.BackgroundProperty, "PanelBrush2");
@@ -303,7 +325,7 @@ public sealed class SettingsWindow : Window
             var item = new Grid { Margin = new Thickness(0, 6, 24, 6) };
             item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             item.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            item.Children.Add(new TextBlock { Text = toggles[i].Label, VerticalAlignment = VerticalAlignment.Center });
+            item.Children.Add(new TextBlock { Text = L.T(toggles[i].Label), VerticalAlignment = VerticalAlignment.Center });
             var toggle = Toggle(toggles[i].Value, toggles[i].Set);
             Grid.SetColumn(toggle, 1);
             item.Children.Add(toggle);
@@ -313,7 +335,7 @@ public sealed class SettingsWindow : Window
         _content.Children.Add(grid);
 
         Group("系统");
-        var assoc = new Button { Content = "设为默认播放器", HorizontalAlignment = HorizontalAlignment.Left };
+        var assoc = new Button { Content = L.T("设为默认播放器") }, HorizontalAlignment = HorizontalAlignment.Left };
         assoc.Click += (_, _) =>
         {
             RegisterFileAssociation();
@@ -339,7 +361,7 @@ public sealed class SettingsWindow : Window
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             string action = actions[i];
             var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 16, 4) };
-            item.Children.Add(new TextBlock { Text = action, Width = 92, FontSize = 11,
+            item.Children.Add(new TextBlock { Text = L.T(action), Width = 92, FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center });
             foreach (string binding in _s.Shortcuts[action].ToList())
             {
@@ -349,14 +371,14 @@ public sealed class SettingsWindow : Window
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
                 var chip = new Button { Content = display, FontSize = 11,
                     Padding = new Thickness(7, 3, 7, 3), BorderThickness = new Thickness(1),
-                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留。点击重新录制" : "点击重新录制" };
+                    ToolTip = conflict ? L.T("快捷键冲突，可自行修改或保留。点击重新录制") : L.T("点击重新录制") };
                 if (conflict) { chip.BorderBrush = Brushes.Red; chip.Foreground = Brushes.Red; }
                 else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
                 item.Children.Add(chip);
                 var del = new Button { Content = "✕", FontSize = 11,
                     Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(4, 3, 4, 3),
-                    ToolTip = "删除此绑定" };
+                    ToolTip = L.T("删除此绑定") };
                 del.Click += (_, _) =>
                 {
                     _s.Shortcuts[action].Remove(captured);
@@ -364,7 +386,7 @@ public sealed class SettingsWindow : Window
                 };
                 item.Children.Add(del);
             }
-            var add = new Button { Content = "+添加", FontSize = 11 };
+            var add = new Button { Content = L.T("+添加") }, FontSize = 11 };
             add.SetResourceReference(Button.ForegroundProperty, "AccentBrush");
             add.Click += (_, _) => RecordBinding(action, null);
             item.Children.Add(add);
@@ -377,12 +399,12 @@ public sealed class SettingsWindow : Window
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = "录制快捷键", Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
+        var win = new Window { Title = L.T("录制快捷键") }, Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(win);
-        win.Content = new TextBlock { Text = $"为「{action}」按下新按键…", FontSize = 15,
+        win.Content = new TextBlock { Text = L.English ? $"Press a new key for \"{L.T(action)}\"..." : $"为「{action}」按下新按键…", FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         win.PreviewKeyDown += (_, e) =>
         {
@@ -424,7 +446,7 @@ public sealed class SettingsWindow : Window
         var folderRow = new StackPanel { Orientation = Orientation.Horizontal };
         var box = new TextBox { Text = _s.ExportFolder, Width = 320 };
         box.LostFocus += (_, _) => { _s.ExportFolder = box.Text; _s.Save(); };
-        var pick = new Button { Content = "选择文件夹", Margin = new Thickness(8, 0, 0, 0) };
+        var pick = new Button { Content = L.T("选择文件夹") }, Margin = new Thickness(8, 0, 0, 0) };
         pick.Click += (_, _) =>
         {
             var dlg = new OpenFolderDialog();
@@ -467,7 +489,7 @@ public sealed class SettingsWindow : Window
         var icon = new Image { Source = IconHelper.Create(), Width = 72, Height = 72,
             HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 10) };
         _content.Children.Add(icon);
-        var title = new TextBlock { Text = "TMPV · 版本 1.0 · 基于 MPV 的定制播放器",
+        var title = new TextBlock { Text = L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器"),
             FontWeight = FontWeights.Bold, FontSize = 15, TextWrapping = TextWrapping.Wrap };
         _content.Children.Add(title);
         Note("实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
