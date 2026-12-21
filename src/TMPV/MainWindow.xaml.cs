@@ -1206,7 +1206,7 @@ public partial class MainWindow : Window
         double need = 90 + TxtTitle.DesiredSize.Width + 10 + TxtResolution.DesiredSize.Width; // 菜单+TMPV 约90
         bool sameLine = string.IsNullOrEmpty(TxtResolution.Text) || need <= available;
         Grid.SetRow(TxtResolution, sameLine ? 0 : 1);
-        Grid.SetColumn(TxtResolution, sameLine ? 3 : 2);
+        Grid.SetColumn(TxtResolution, sameLine ? 2 : 1);
         TxtResolution.Margin = sameLine ? new Thickness(10, 0, 0, 0) : new Thickness(0);
         TxtResolution.FontSize = sameLine ? 12 : 11;
     }
@@ -1725,15 +1725,15 @@ public partial class MainWindow : Window
     private void ExportFrame()
     {
         if (_currentIndex < 0) return;
-        Directory.CreateDirectory(_s.ExportFolder);
+        Directory.CreateDirectory(_s.EffectiveExportFolder);
         string name = Path.GetFileNameWithoutExtension(_playlist[_currentIndex].Path);
         string stamp = FormatTime(_mpv.GetDouble("time-pos")).Replace(":", "-");
         string ext = _s.ExportFormat.ToLowerInvariant() == "jpg" ? "jpg" : "png";
         _mpv.SetString("screenshot-format", ext);
-        string target = Path.Combine(_s.ExportFolder, $"{name}_{stamp}.{ext}");
+        string target = Path.Combine(_s.EffectiveExportFolder, $"{name}_{stamp}.{ext}");
         int n = 1;
         while (File.Exists(target))
-            target = Path.Combine(_s.ExportFolder, $"{name}_{stamp}_{n++}.{ext}");
+            target = Path.Combine(_s.EffectiveExportFolder, $"{name}_{stamp}_{n++}.{ext}");
         _mpv.ScreenshotToFile(target);
         _ = Task.Run(() =>
         {
