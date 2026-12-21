@@ -22,7 +22,7 @@ public sealed class AppSettings
     public string PlayMode { get; set; } = "列表循环";
     public string OpenMode { get; set; } = "多个窗口";
     public string AudioDevice { get; set; } = "auto";
-    public double Volume { get; set; } = 64;
+    public double Volume { get; set; } = 100; // 打开软件默认声音 100
     public bool ResumePosition { get; set; } = true;
     public bool RecentEnabled { get; set; } = true;
     public bool RememberVolumeSpeed { get; set; } = true;
@@ -91,12 +91,13 @@ public sealed class AppSettings
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
                 if (s != null)
                 {
-                    if (s.SettingsVersion < 1)
+                    if (s.SettingsVersion < 2)
                     {
                         // 旧版默认常规倍速 1.50 是默认值遗留，改回 1.00；随机播放已改为播完暂停
                         if (Math.Abs(s.RegularSpeed - 1.5) < 0.001) s.RegularSpeed = 1.0;
                         if (s.PlayMode == "随机播放") s.PlayMode = "播完暂停";
-                        s.SettingsVersion = 1;
+                        s.Volume = 100; // 默认声音重置为 100（只迁移一次，之后记住音量才生效）
+                        s.SettingsVersion = 2;
                         s.Save();
                     }
                     return s;
@@ -104,7 +105,7 @@ public sealed class AppSettings
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings { SettingsVersion = 1 };
+        return new AppSettings { SettingsVersion = 2 };
     }
 
     public void Save()
