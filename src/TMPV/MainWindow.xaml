@@ -5,7 +5,8 @@
         WindowStyle="None" ResizeMode="CanResize"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver"
-        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp">
+        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp"
+        KeyboardNavigation.TabNavigation="None" KeyboardNavigation.ControlTabNavigation="None">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0"/>
   </WindowChrome.WindowChrome>
@@ -80,16 +81,9 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Background="Black">
-          <ContentControl x:Name="VideoHostSlot" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
-          <StackPanel x:Name="EmptyPanel" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <TextBlock x:Name="TxtEmptyTitle" Text="暂无播放内容" FontSize="17" FontWeight="Bold"
-                       HorizontalAlignment="Center"/>
-            <TextBlock x:Name="TxtEmptySub" Text="将视频文件或文件夹拖入窗口，或点击下方按钮添加"
-                       Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,14" TextAlignment="Center"/>
-            <Button Content="添加文件" Click="OnAddFiles" HorizontalAlignment="Center"
-                    BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" Padding="16,7"/>
-          </StackPanel>
+        <!-- 视频宿主必须始终可见真实创建，mpv 才能拿到非零 wid；空状态由宿主 GDI 绘制 -->
+        <Grid Grid.Row="0" Background="{DynamicResource VideoBgBrush}">
+          <ContentControl x:Name="VideoHostSlot" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
         </Grid>
 
         <!-- 底部：进度一行 + 按钮一行，只在视频下方 -->
@@ -100,7 +94,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="TxtCurrent" Grid.Column="0" Text="00:00" VerticalAlignment="Center"/>
             <Grid Grid.Column="1" Margin="10,0">
-              <Canvas x:Name="AbCanvas" Height="18" IsHitTestVisible="False"/>
+              <Canvas x:Name="AbCanvas" Height="24" IsHitTestVisible="False"/>
               <Slider x:Name="Progress" Minimum="0" Maximum="100" Value="0"
                       ValueChanged="OnProgressChanged" PreviewMouseDown="OnProgressDown"
                       PreviewMouseUp="OnProgressUp" MouseMove="OnProgressHover" MouseLeave="OnProgressLeave"/>
@@ -154,7 +148,7 @@
                 <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                       StrokeThickness="1.7" StrokeLineJoin="Round"
                       Data="M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"/>
-                <TextBlock x:Name="TxtVolume" Text="64" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtVolume" Text="100" Margin="5,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
             <Button x:Name="BtnMedia" ToolTip="媒体详情 Tab" Click="OnMediaDetails" Margin="0,0,14,0">
