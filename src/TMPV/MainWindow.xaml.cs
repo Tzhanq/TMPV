@@ -607,10 +607,13 @@ public partial class MainWindow : Window
         return t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"mm\:ss");
     }
 
-    private void Prompt(string text)
+    private void Prompt(string text, int ms = 900)
     {
-        if (_s.KeyboardPrompt) _mpv.ShowOsd(L.Prompt(text));
+        if (_s.KeyboardPrompt) _mpv.ShowOsd(L.Prompt(text), ms);
     }
+    // 暂停/播放提示：不用 mpv 自带暂停 OSD（不准确又常驻），
+    // 以底栏实际状态为准，只显示一下（600ms）立马消失
+    private void PromptPlayState() => Prompt(_mpv.GetBool("pause") ? "暂停" : "播放", 600);
 
     // ---------- 工具栏 ----------
     private void OnPlayPause(object sender, RoutedEventArgs e) => TogglePause();
@@ -622,6 +625,7 @@ public partial class MainWindow : Window
             _mpv.SetBool("pause", false);
             ForceVideoRedraw();
             RefreshUi();
+            PromptPlayState();
             return;
         }
         if (_mpv.GetBool("eof-reached")) // 播完停在结尾时按播放从头播
@@ -631,6 +635,7 @@ public partial class MainWindow : Window
         }
         else _mpv.SetBool("pause", !_mpv.GetBool("pause"));
         RefreshUi();
+        PromptPlayState(); // 与底栏播放/暂停图标同一实际状态，短暂显示不常驻
     }
     private void OnPrev(object sender, RoutedEventArgs e) => PlayIndex(_currentIndex - 1);
     private void OnNext(object sender, RoutedEventArgs e) => PlayIndex(_currentIndex + 1);
@@ -1572,6 +1577,19 @@ public partial class MainWindow : Window
     // 全屏一步到位：视频容器直接铺满置顶，其他容器全部不显示；
     // 底栏/播放列表是独立覆盖容器，鼠标到最下面/最右边才弹出，
     // 弹出只覆盖画面、不挤压视频容器、不重新计算比例（卡顿/抽搐根源）。
+    // 容器层级统一显隐：只动对应层级容器（顶栏/底栏/播放列表/分界），
+    // 视频容器永不被隐藏或重排，全屏/无边框共用同一套，不单打独斗
+    private void SetChromeContainersVisible(bool visible)
+    {
+        var v = visible ? Visibility.Visible : Visibility.Collapsed;
+        TopBar.Visibility = v;
+        BottomBar.Visibility = v;
+        PlaylistPanel.Visibility = visible && _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
+        PlaylistDivider.Visibility = visible && _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
+        PlaylistColumn.Width = visible && _playlistVisible ? new GridLength(230) : new GridLength(0);
+        DividerColumn.Width = visible && _playlistVisible ? new GridLength(1) : new GridLength(0);
+    }
+
     private void SetFullscreenOverlays(bool on)
     {
         if (on)
@@ -1606,12 +1624,7 @@ public partial class MainWindow : Window
         _prevTopmost = Topmost;
         Rect bounds = CurrentMonitorBounds();
         FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
-        TopBar.Visibility = Visibility.Collapsed;
-        BottomBar.Visibility = Visibility.Collapsed; // 进全屏底栏立马消失，只剩画面
-        PlaylistPanel.Visibility = Visibility.Collapsed;
-        PlaylistDivider.Visibility = Visibility.Collapsed;
-        PlaylistColumn.Width = new GridLength(0);
-        DividerColumn.Width = new GridLength(0);
+        SetChromeContainersVisible(false); // 进全屏各容器立马消失，只剩视频容器画面
         SetFullscreenOverlays(true);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
@@ -1641,9 +1654,7 @@ public partial class MainWindow : Window
     {
         FreezeRedraw(true);
         SetFullscreenOverlays(false);
-        TopBar.Visibility = Visibility.Visible;
-        BottomBar.Visibility = Visibility.Visible;
-        ApplyPlaylistVisibility();
+        SetChromeContainersVisible(true);
         Topmost = _prevTopmost;
         ResizeMode = ResizeMode.CanResize;
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
@@ -1708,12 +1719,7 @@ public partial class MainWindow : Window
         }
         _borderless = true;
         FreezeRedraw(true); // 批量隐藏各栏+改外框一次呈现，画面不闪
-        TopBar.Visibility = Visibility.Collapsed;
-        BottomBar.Visibility = Visibility.Collapsed;
-        PlaylistPanel.Visibility = Visibility.Collapsed;
-        PlaylistColumn.Width = new GridLength(0);
-        PlaylistDivider.Visibility = Visibility.Collapsed;
-        DividerColumn.Width = new GridLength(0);
+        SetChromeContainersVisible(false);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
@@ -1728,9 +1734,7 @@ public partial class MainWindow : Window
         if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
         FreezeRedraw(true);
-        TopBar.Visibility = Visibility.Visible;
-        BottomBar.Visibility = Visibility.Visible;
-        ApplyPlaylistVisibility();
+        SetChromeContainersVisible(true);
         Topmost = _borderlessPrevTopmost;
         ResizeMode = ResizeMode.CanResize;
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
