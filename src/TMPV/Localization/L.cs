@@ -52,6 +52,7 @@ internal static class L
         ["关闭"] = "Close",
         ["总时长 / 剩余时间"] = "Total / Remaining",
         ["字幕"] = "Subtitles",
+        ["视频轨"] = "Video Track",
         ["音轨"] = "Audio",
         ["添加文件"] = "Add Files",
         ["打开文件夹"] = "Open Folder",
