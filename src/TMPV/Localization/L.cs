@@ -199,6 +199,7 @@ internal static class L
         ["播放时防止休眠"] = "Prevent Sleep While Playing",
         ["键盘媒体键"] = "Media Keys",
         ["键盘行为提示"] = "Keyboard Action Prompts",
+        ["画面比例跟随视频"] = "Fit Window to Video Aspect",
         ["系统"] = "System",
         ["设为默认播放器"] = "Set as Default Player",
         ["文件关联"] = "File Association",
