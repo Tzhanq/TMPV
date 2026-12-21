@@ -243,9 +243,13 @@ public partial class MainWindow : Window
     private MpvPlayer? _thumbMpv;
     private string? _thumbFile;
     private readonly Dictionary<int, BitmapImage> _thumbCache = new();
-    private readonly SemaphoreSlim _thumbGate = new(1, 1);
+    private readonly object _thumbLock = new();
     private int _thumbRequestId;
-    private DispatcherTimer? _thumbDebounce;
+    private int _thumbGen;                 // 换视频递增，旧预生成自动停
+    private volatile int _thumbPriority = -1; // 悬停档优先插队
+    private volatile int _thumbHoverBucket = -1;
+    private bool _thumbWorkerRunning;
+    private const int ThumbBuckets = 50;   // 每 2% 一档
 
     // 长按倍速状态
     private DateTime _forwardDownAt;
@@ -408,6 +412,7 @@ public partial class MainWindow : Window
         _s.LastWindowLeft = Left; _s.LastWindowTop = Top;
         if (_s.RememberVolumeSpeed) _s.Volume = _mpv.GetDouble("volume", _s.Volume);
         _s.Save();
+        _thumbGen++;
         _thumbMpv?.Dispose();
         _mpv.Dispose();
     }
@@ -491,7 +496,9 @@ public partial class MainWindow : Window
         TxtTitle.Text = item.Path;
         ShowState("正在加载…", item.Name);
         _rotate = 0; _abA = _abB = null;
-        _thumbCache.Clear(); _thumbFile = null; _thumbRequestId++; ThumbPopup.IsOpen = false;
+        _thumbGen++; _thumbPriority = -1; _thumbHoverBucket = -1;
+        lock (_thumbLock) _thumbCache.Clear();
+        _thumbRequestId++; ThumbPopup.IsOpen = false;
         _mpv.SetDouble("video-zoom", 0);
         _mpv.SetDouble("video-pan-x", 0);
         _mpv.SetDouble("video-pan-y", 0);
@@ -542,6 +549,7 @@ public partial class MainWindow : Window
             _playlist[_currentIndex].DurationText = FormatTime(dur);
             PlaylistBox.Items.Refresh();
         }
+        StartThumbPregeneration(); // 后台预生成全片缩略图，悬停秒显
         if (_s.ResumePosition && _currentIndex >= 0 &&
             _s.ResumePositions.TryGetValue(_playlist[_currentIndex].Path, out double pos) &&
             pos > 5 && pos < dur - 5)
@@ -880,52 +888,136 @@ public partial class MainWindow : Window
         string ab = _abA.HasValue && _abB.HasValue
             ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
         ThumbTime.Text = FormatTime(time) + ab;
-        // 小框贴合内容、居中于鼠标位置，夹在进度条范围内不越界
-        double popupW = 168;
+        // 小框贴合内容、居中于鼠标位置，夹在进度条范围内不越界；加粗进度条后仍贴其上方
+        double popupW = ThumbPopup.Child is FrameworkElement fe && fe.ActualWidth > 0 ? fe.ActualWidth : 168;
         double centered = (Progress.ActualWidth - popupW) / 2;
         ThumbPopup.HorizontalOffset = Math.Clamp(x - popupW / 2, 0, Math.Max(0, Progress.ActualWidth - popupW)) - centered;
-        ThumbPopup.VerticalOffset = -4;
+        ThumbPopup.VerticalOffset = -6;
         if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
 
-        // 按时长分 100 档缓存；命中直接显示，未命中防抖后后台生成
-        int bucket = Math.Clamp((int)(ratio * 100), 0, 99);
-        if (_thumbCache.TryGetValue(bucket, out var cached)) { ThumbImage.Source = cached; return; }
-        ThumbImage.Source = null;
-        string file = _playlist[_currentIndex].Path;
-        int req = ++_thumbRequestId;
-        _thumbDebounce?.Stop();
-        _thumbDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-        _thumbDebounce.Tick += (_, _) =>
+        int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
+        _thumbHoverBucket = bucket;
+        lock (_thumbLock)
         {
-            _thumbDebounce?.Stop();
-            _ = GenerateThumbAsync(file, dur * (bucket + 0.5) / 100.0, bucket, req);
-        };
-        _thumbDebounce.Start();
+            if (_thumbCache.TryGetValue(bucket, out var cached)) { ThumbImage.Source = cached; return; }
+        }
+        // 磁盘缓存命中直接秒显；未命中优先插队生成（无防抖）
+        string file = _playlist[_currentIndex].Path;
+        var disk = LoadThumbFromDisk(file, bucket);
+        if (disk != null)
+        {
+            lock (_thumbLock) _thumbCache[bucket] = disk;
+            ThumbImage.Source = disk;
+            return;
+        }
+        _thumbPriority = bucket;
+        StartThumbPregeneration();
     }
 
     private void OnProgressLeave(object sender, MouseEventArgs e)
     {
         _thumbRequestId++;
-        _thumbDebounce?.Stop();
+        _thumbHoverBucket = -1;
         ThumbPopup.IsOpen = false;
     }
 
-    private async Task GenerateThumbAsync(string file, double time, int bucket, int req)
+    private static string ThumbDiskDir(string file)
     {
-        await _thumbGate.WaitAsync();
-        try
-        {
-            var img = await Task.Run(() => CaptureThumb(file, time));
-            if (img == null) return;
-            _thumbCache[bucket] = img;
-            if (req == _thumbRequestId && ThumbPopup.IsOpen) ThumbImage.Source = img;
-        }
-        catch { /* 预览失败只不显示图，时间照常显示，不影响播放 */ }
-        finally { _thumbGate.Release(); }
+        var fi = new FileInfo(file);
+        string key = file + "|" + (fi.Exists ? fi.LastWriteTimeUtc.Ticks + "|" + fi.Length : "0");
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(key));
+        string name = Convert.ToHexString(hash)[..16];
+        return Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "TMPV", "thumbs", name);
     }
 
-    // 后台线程：独立 libmpv 实例 seek 到关键帧截图，主播放实例完全不碰
-    private BitmapImage? CaptureThumb(string file, double time)
+    private BitmapImage? LoadThumbFromDisk(string file, int bucket)
+    {
+        string shot = Path.Combine(ThumbDiskDir(file), bucket + ".jpg");
+        if (!File.Exists(shot) || new FileInfo(shot).Length == 0) return null;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 320;
+            bmp.UriSource = new Uri(shot);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    // 后台预生成全片缩略图：独立实例、关键帧 seek、小图低质量、限速，
+    // 悬停档优先；播放丢帧增多时暂停让路，流畅第一。
+    private void StartThumbPregeneration()
+    {
+        if (_currentIndex < 0) return;
+        string file = _playlist[_currentIndex].Path;
+        double dur = _mpv.GetDouble("duration");
+        if (dur <= 0) return;
+        int gen = _thumbGen;
+        lock (_thumbLock)
+        {
+            if (_thumbWorkerRunning) return;
+            _thumbWorkerRunning = true;
+        }
+        var thread = new Thread(() =>
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+            try
+            {
+                double lastDropped = 0;
+                while (gen == _thumbGen)
+                {
+                    int bucket = -1;
+                    lock (_thumbLock)
+                    {
+                        if (_thumbPriority >= 0 && !_thumbCache.ContainsKey(_thumbPriority))
+                            bucket = _thumbPriority;
+                        else
+                            for (int i = 0; i < ThumbBuckets; i++)
+                                if (!_thumbCache.ContainsKey(i)) { bucket = i; break; }
+                    }
+                    if (bucket < 0) break; // 全片已生成完
+                    double dropped = _mpv.GetDouble("frame-drop-count");
+                    if (dropped - lastDropped > 5) Thread.Sleep(1000); // 播放卡顿先让路
+                    lastDropped = dropped;
+                    var img = LoadThumbFromDisk(file, bucket)
+                        ?? CaptureThumb(file, dur * (bucket + 0.5) / ThumbBuckets, bucket);
+                    if (img != null)
+                    {
+                        lock (_thumbLock) _thumbCache[bucket] = img;
+                        if (bucket == _thumbHoverBucket)
+                            Dispatcher.Invoke(() =>
+                            {
+                                if (ThumbPopup.IsOpen && bucket == _thumbHoverBucket)
+                                    ThumbImage.Source = img;
+                            });
+                    }
+                    else
+                    {
+                        // 生成失败标记占位避免死循环重试（悬停时只显示时间）
+                        lock (_thumbLock) _thumbCache[bucket] = new BitmapImage();
+                    }
+                    if (_thumbPriority == bucket) _thumbPriority = -1;
+                    Thread.Sleep(30); // 限速，不抢播放
+                }
+            }
+            catch { /* 预生成失败不影响播放 */ }
+            finally
+            {
+                lock (_thumbLock) _thumbWorkerRunning = false;
+                if (gen != _thumbGen) Dispatcher.Invoke(StartThumbPregeneration); // 换视频后接续预生成
+            }
+        }) { IsBackground = true, Name = "tmpv-thumbs" };
+        thread.Start();
+    }
+
+    // 后台线程：独立 libmpv 实例 seek 到关键帧截图并存磁盘缓存，主播放实例完全不碰
+    private BitmapImage? CaptureThumb(string file, double time, int bucket)
     {
         _thumbMpv ??= new MpvPlayer();
         if (!_thumbMpv.IsAvailable)
@@ -937,29 +1029,19 @@ public partial class MainWindow : Window
         {
             _thumbMpv.LoadFile(file);
             _thumbFile = file;
-            for (int i = 0; i < 50 && _thumbMpv.GetDouble("duration") <= 0; i++) Thread.Sleep(100);
+            for (int i = 0; i < 100 && _thumbMpv.GetDouble("duration") <= 0; i++) Thread.Sleep(20);
             if (_thumbMpv.GetDouble("duration") <= 0) return null;
         }
         _thumbMpv.Command("seek", time.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
-        for (int i = 0; i < 30 && _thumbMpv.GetBool("seeking"); i++) Thread.Sleep(50);
-        Thread.Sleep(80); // 等帧就绪
-        string dir = Path.Combine(Path.GetTempPath(), "TMPV-thumbs");
+        for (int i = 0; i < 150 && _thumbMpv.GetBool("seeking"); i++) Thread.Sleep(10);
+        Thread.Sleep(30); // 等帧就绪
+        string dir = ThumbDiskDir(file);
         Directory.CreateDirectory(dir);
-        string shot = Path.Combine(dir, $"{Math.Abs(file.GetHashCode())}-{bucketKey(time)}.jpg");
+        string shot = Path.Combine(dir, bucket + ".jpg");
         if (File.Exists(shot)) File.Delete(shot);
         _thumbMpv.ScreenshotToFile(shot);
-        for (int i = 0; i < 40 && !(File.Exists(shot) && new FileInfo(shot).Length > 0); i++) Thread.Sleep(50);
-        if (!File.Exists(shot)) return null;
-        var bmp = new BitmapImage();
-        bmp.BeginInit();
-        bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.DecodePixelWidth = 320;
-        bmp.UriSource = new Uri(shot);
-        bmp.EndInit();
-        bmp.Freeze();
-        return bmp;
-
-        static string bucketKey(double t) => ((int)t).ToString();
+        for (int i = 0; i < 150 && !(File.Exists(shot) && new FileInfo(shot).Length > 0); i++) Thread.Sleep(10);
+        return LoadThumbFromDisk(file, bucket);
     }
 
     // ---------- 顶栏 ----------
