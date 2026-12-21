@@ -24,7 +24,6 @@ public sealed class SettingsWindow : Window
     {
         _main = main;
         Title = L.English ? "TMPV Settings" : "TMPV 设置";
-        Icon = IconHelper.Create();
         Width = 780; Height = 560;                 // 固定大小，六页同尺寸
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -399,7 +398,7 @@ public sealed class SettingsWindow : Window
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
+        var win = new Window { Title = L.T("录制快捷键"), Width = 320, Height = 140, Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
@@ -472,6 +471,8 @@ public sealed class SettingsWindow : Window
             if (string.IsNullOrEmpty(exe)) return;
             using var prog = Registry.CurrentUser.CreateSubKey(@"Software\Classes\TMPV.Video");
             prog.SetValue("", "TMPV 视频");
+            using var defIcon = prog.CreateSubKey("DefaultIcon");
+            defIcon.SetValue("", $"\"{exe}\",0"); // 视频文件图标用 exe 定版图标
             using var cmd = prog.CreateSubKey(@"shell\open\command");
             cmd.SetValue("", $"\"{exe}\" \"%1\"");
             using var caps = Registry.CurrentUser.CreateSubKey(
@@ -486,9 +487,6 @@ public sealed class SettingsWindow : Window
 
     private void BuildAbout()
     {
-        var icon = new Image { Source = IconHelper.Create(), Width = 72, Height = 72,
-            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 10) };
-        _content.Children.Add(icon);
         var title = new TextBlock { Text = L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器"),
             FontWeight = FontWeights.Bold, FontSize = 15, TextWrapping = TextWrapping.Wrap };
         _content.Children.Add(title);
