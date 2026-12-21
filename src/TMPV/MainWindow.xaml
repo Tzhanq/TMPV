@@ -48,7 +48,7 @@
                   StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                   Data="M3,6 L21,6 M3,12 L21,12 M3,18 L21,18"/>
           </Button>
-          <TextBlock Text="TMPV" FontSize="13" FontWeight="Bold" Height="32" VerticalAlignment="Center" Margin="6,0,10,0" Padding="0,7,0,0"/>
+          <TextBlock Text="TMPV" FontSize="15" FontWeight="Bold" Height="32" VerticalAlignment="Center" Margin="6,0,10,0" Padding="0,7,0,0"/>
         </StackPanel>
         <TextBlock x:Name="TxtTitle" Grid.Row="0" Grid.Column="1" FontSize="13" Height="32" Padding="0,7,0,0" VerticalAlignment="Center" MinWidth="0"
                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
