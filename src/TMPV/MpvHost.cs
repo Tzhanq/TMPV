@@ -82,7 +82,7 @@ public sealed class MpvHost : HwndHost
     public void SetColors(Color bg, Color text, Color muted, Color accent)
     {
         _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
-        if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
+        if (_hwnd != IntPtr.Zero && (ShowEmpty || ShowCover)) InvalidateRect(_hwnd, IntPtr.Zero, true);
     }
 
     /// <summary>宿主与 mpv 子窗尺寸同步 + 全窗失效重绘：最小化还原/退出全屏后
@@ -254,7 +254,11 @@ public sealed class MpvHost : HwndHost
         return x >= b.Left && x <= b.Right && y >= b.Top && y <= b.Bottom;
     }
 
-    private void PaintEmpty(IntPtr hwnd)
+    // 遮挡画面：只给中间加背景+提示（同打开软件未打开视频的画面），
+    // 最小化再点出的逻辑本身不改。
+    private void PaintCover(IntPtr hwnd) => PaintState(hwnd, cover: true);
+    private void PaintEmpty(IntPtr hwnd) => PaintState(hwnd, cover: false);
+    private void PaintState(IntPtr hwnd, bool cover)
     {
         IntPtr hdc = BeginPaint(hwnd, out var ps);
         GetClientRect(hwnd, out var rc);
@@ -268,12 +272,20 @@ public sealed class MpvHost : HwndHost
         IntPtr old = SelectObject(hdc, titleFont);
         SetTextColor(hdc, _text);
         var titleRect = new RectNative { Left = 20, Top = h / 2 - 58, Right = w - 20, Bottom = h / 2 - 24 };
-        DrawTextW(hdc, _emptyTitle, -1, ref titleRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, cover ? L.T("画面已隐藏") : _emptyTitle, -1, ref titleRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         IntPtr subFont = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
         SelectObject(hdc, subFont);
         SetTextColor(hdc, _muted);
         var subRect = new RectNative { Left = 40, Top = h / 2 - 18, Right = w - 40, Bottom = h / 2 + 28 };
-        DrawTextW(hdc, _emptySub, -1, ref subRect, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(hdc, cover ? L.T("最小化遮挡已开启。按空格或点击播放，即可正常显示画面。") : _emptySub, -1, ref subRect, DT_CENTER | DT_WORDBREAK);
+        if (cover)
+        {
+            SelectObject(hdc, old);
+            DeleteObject(titleFont);
+            DeleteObject(subFont);
+            EndPaint(hwnd, ref ps);
+            return;
+        }
         var btn = ButtonRect(w, h);
         // 空状态按钮也跟全局圆角/方角，不漏网方框（空心：空画刷+强调色画笔）
         IntPtr nullBrush = GetStockObject(5); // NULL_BRUSH
@@ -296,7 +308,8 @@ public sealed class MpvHost : HwndHost
     {
         if (msg == 0x000F) // WM_PAINT：绝不交回 STATIC 默认绘制（白底=白闪）
         {
-            if (ShowEmpty) PaintEmpty(hwnd);
+            if (ShowCover) PaintCover(hwnd);
+            else if (ShowEmpty) PaintEmpty(hwnd);
             else
             {
                 // 视频子窗盖住宿主：什么都不画，填主题色会在最小化还原时闪一帧黑/白
