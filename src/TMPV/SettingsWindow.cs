@@ -513,8 +513,8 @@ public sealed class SettingsWindow : Window
         var title = new TextBlock { Text = L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器"),
             FontWeight = FontWeights.Bold, FontSize = 15, TextWrapping = TextWrapping.Wrap };
         _content.Children.Add(title);
-        Note("实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
-        Note("基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。");
+        Note("实现抖音、B站长按倍速播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
+        Note("基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。");
     }
 }
 

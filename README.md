@@ -1,10 +1,18 @@
+<p align="center"><img src="src/TMPV/Assets/icon.svg" width="96" height="96" alt="TMPV 图标"></p>
+
 # TMPV
 
-基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。
+基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。
 
-A custom player based on MPV with Douyin/Bilibili-style playback controls. Screenshot the current frame to the clipboard with a shortcut and paste it directly. Fast, smooth and responsive. Interface language can be switched between 中文 and English in Settings > Appearance (UTF-8 throughout; subtitle encoding auto-detected).
+<p align="center">
+  <img src="https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico" width="32" height="32" alt="抖音图标"> <b>抖音</b> 长按倍速 · 松开恢复
+  &nbsp;&nbsp;&nbsp;
+  <img src="https://www.bilibili.com/favicon.ico" width="32" height="32" alt="B站图标"> <b>B站 bilibili</b> 长按倍速 · 松开恢复
+</p>
 
-TMPV 基于 MPV 播放内核，不大改内核，只添加真正需要的功能。实现抖音、B站播放控制效果：长按倍速、松开恢复、双击全屏、进度拖动、倍速切换等熟悉的操作方式，搬到本地播放器上。视频画面快捷键截图保存到粘贴板，可以直接粘贴（Ctrl+C 按原始画质复制当前帧），也可导出当前帧保存为图片。还有常规倍速与长按倍速双倍速、A/D 与方向键一致操作、音量扩增到 500、画面缩放拖动旋转、Tab 媒体信息叠加、右侧播放列表和完整设置。界面轻量，流畅第一。
+A custom player based on MPV with Douyin/Bilibili-style long-press speed playback controls. Screenshot the current frame to the clipboard with a shortcut and paste it directly. Fast, smooth and responsive. Interface language can be switched between 中文 and English in Settings > Appearance (UTF-8 throughout; subtitle encoding auto-detected).
+
+TMPV 基于 MPV 播放内核，不大改内核，只添加真正需要的功能。实现抖音、B站长按倍速播放控制效果：长按倍速、松开恢复、双击全屏、进度拖动、倍速切换等熟悉的操作方式，搬到本地播放器上。视频画面快捷键截图保存到粘贴板，可以直接粘贴（Ctrl+C 按原始画质复制当前帧），也可导出当前帧保存为图片。还有常规倍速与长按倍速双倍速、A/D 与方向键一致操作、音量扩增到 500、画面缩放拖动旋转、Tab 媒体信息叠加、右侧播放列表和完整设置。界面轻量，流畅第一。
 
 ## 技术路线
 
