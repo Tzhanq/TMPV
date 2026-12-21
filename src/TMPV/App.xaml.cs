@@ -14,9 +14,12 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        var shownErrors = new System.Collections.Generic.HashSet<string>();
         DispatcherUnhandledException += (_, ex) =>
         {
-            Dialogs.Show(null, "TMPV", L.Prompt("TMPV 出错：" + ex.Exception.Message));
+            // 同类错误只弹一次，绝不反复弹窗让用户一直点确认
+            if (shownErrors.Add(ex.Exception.Message))
+                Dialogs.Show(null, "TMPV", L.Prompt("TMPV 出错：" + ex.Exception.Message));
             ex.Handled = true;
         };
         Settings = AppSettings.Load();
@@ -148,49 +151,5 @@ internal static class Dialogs
         };
         win.ShowDialog();
         return result;
-    }
-}
-
-/// <summary>
-/// 定版图标（白底蓝灰极简线条 + 蓝色播放三角 + 底部进度条，与 Assets/icon.svg 一致）
-/// 运行时绘制为窗口/任务栏/关于页图标；exe 图标由构建时 tools/make-icon.ps1 生成 .ico。
-/// </summary>
-internal static class IconHelper
-{
-    private static System.Windows.Media.Imaging.RenderTargetBitmap? _cached;
-    public static System.Windows.Media.Imaging.RenderTargetBitmap Create()
-    {
-        if (_cached != null) return _cached;
-        const double scale = 256.0 / 96.0;
-        double S(double v) => v * scale;
-        var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen())
-        {
-            var bg = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
-            var frame = new Pen(new SolidColorBrush(Color.FromRgb(0x33, 0x41, 0x55)), S(5));
-            var blue = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB));
-            var track = new Pen(new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0)), S(7))
-                { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            var filled = new Pen(blue, S(7))
-                { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            dc.DrawRoundedRectangle(bg, null, new Rect(0, 0, S(96), S(96)), S(19), S(19));
-            dc.DrawRoundedRectangle(null, frame, new Rect(S(14), S(16), S(68), S(50)), S(8), S(8));
-            var tri = new StreamGeometry();
-            using (var ctx = tri.Open())
-            {
-                ctx.BeginFigure(new Point(S(42), S(30)), true, true);
-                ctx.LineTo(new Point(S(62), S(41)), true, false);
-                ctx.LineTo(new Point(S(42), S(52)), true, false);
-            }
-            dc.DrawGeometry(blue, null, tri);
-            dc.DrawLine(track, new Point(S(16), S(78)), new Point(S(80), S(78)));
-            dc.DrawLine(filled, new Point(S(16), S(78)), new Point(S(44), S(78)));
-            dc.DrawEllipse(blue, null, new Point(S(44), S(78)), S(6), S(6));
-        }
-        var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(
-            256, 256, 96, 96, PixelFormats.Pbgra32);
-        bmp.Render(visual);
-        bmp.Freeze();
-        return _cached = bmp;
     }
 }
