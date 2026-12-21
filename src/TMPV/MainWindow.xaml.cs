@@ -25,274 +25,6 @@ public sealed class PlaylistItem
     public override string ToString() => $"{Name}    {DurationText}";
 }
 
-/// <summary>
-/// 承载 libmpv 渲染的原生子窗口。
-/// 关键：宿主必须先真实创建并可见，mpv 才能拿到非零 wid 把画面嵌进来；
-/// mpv 的子窗口会盖住宿主，鼠标/键盘消息先到 mpv 子窗口，所以必须子类化
-/// mpv 子窗口把消息转发出来，否则单击/双击/右键/滚轮/侧键/Tab 全失效。
-/// 空状态/加载/错误用 GDI 直接画在宿主上（WPF 内容会被原生子窗盖住，airspace）。
-/// </summary>
-public sealed class MpvHost : HwndHost
-{
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName,
-        int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
-    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc cb, IntPtr param);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
-    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RectNative rect);
-    [DllImport("user32.dll")] private static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
-    [DllImport("user32.dll")] private static extern IntPtr BeginPaint(IntPtr hwnd, out PaintStruct ps);
-    [DllImport("user32.dll")] private static extern bool EndPaint(IntPtr hwnd, ref PaintStruct ps);
-    [DllImport("user32.dll")] private static extern int FillRect(IntPtr hdc, ref RectNative rect, IntPtr brush);
-    [DllImport("user32.dll")] private static extern int FrameRect(IntPtr hdc, ref RectNative rect, IntPtr brush);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int DrawTextW(IntPtr hdc, string text, int count, ref RectNative rect, uint format);
-    [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr hdc, int color);
-    [DllImport("gdi32.dll")] private static extern int SetBkMode(IntPtr hdc, int mode);
-    [DllImport("user32.dll")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr newLong);
-    [DllImport("user32.dll")] private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hwnd, int msg, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RectNative rect);
-    [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
-    [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
-    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
-    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateFontW(int height, int width, int escapement, int orientation,
-        int weight, uint italic, uint underline, uint strikeOut, uint charSet, uint outPrecision,
-        uint clipPrecision, uint quality, uint pitchAndFamily, string face);
-
-    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr param);
-    private delegate IntPtr SubclassProcDelegate(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RectNative { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PaintStruct
-    {
-        public IntPtr Hdc; public int Erase; public RectNative Paint;
-        public int Restore; public int IncUpdate;
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Reserved;
-    }
-
-    public event Action<int, IntPtr, IntPtr>? MouseMessage;
-    public event Action<int, IntPtr, IntPtr>? KeyMessage;
-
-    private IntPtr _hwnd;
-    private IntPtr _mpvChild;
-    private readonly Dictionary<IntPtr, IntPtr> _origProcs = new();
-    private SubclassProcDelegate? _subProc; // 必须保活，否则回调被回收崩溃
-
-    public bool ShowEmpty { get; private set; } = true;
-    public bool ShowCover { get; private set; } // 最小化还原主题色遮挡（设置开启时）
-    private string _emptyTitle = "暂无播放内容";
-    private string _emptySub = "将视频文件或文件夹拖入窗口，或点击下方按钮添加";
-    private int _bg = 0x000000, _text = 0xEAE8E8, _muted = 0xA19B9A, _accent = 0xF6823B;
-
-    private static int ColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
-    public void SetColors(Color bg, Color text, Color muted, Color accent)
-    {
-        _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
-        if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
-    }
-
-    /// <summary>宿主与 mpv 子窗尺寸同步 + 全窗失效重绘：最小化还原/退出全屏后
-    /// 子窗尺寸若没跟上会出现白屏、小黑条或画面重复，必须强制对齐并重绘。</summary>
-    /// <summary>强制 mpv 子窗重绘当前帧（尺寸没变也要画）：最小化还原后
-    /// vo 表面已失效，只同步尺寸不失效重绘就会白屏/黑屏，点播放才恢复。</summary>
-    public void ForceRedraw()
-    {
-        if (_hwnd == IntPtr.Zero) return;
-        AttachToMpvChild();
-        // 只失效 mpv 子窗，绝不失效宿主：宿主 WM_PAINT 会填主题色盖住画面一帧=黑/白闪
-        if (!ShowEmpty && !ShowCover && _mpvChild != IntPtr.Zero)
-        {
-            InvalidateRect(_mpvChild, IntPtr.Zero, false);
-            UpdateWindow(_mpvChild);
-        }
-    }
-
-    /// <summary>主题色遮挡画面开关：开启隐藏视频只露主题背景，关闭恢复视频并重绘。</summary>
-    public void SetCover(bool cover)
-    {
-        ShowCover = cover;
-        if (cover) { HideMpvChild(); if (_hwnd != IntPtr.Zero) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); } }
-        else if (!ShowEmpty)
-        {
-            AttachToMpvChild();
-            if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5);
-            SyncAndRedraw(); ForceRedraw();
-        }
-    }
-
-    public void SyncAndRedraw()
-    {
-        if (_hwnd == IntPtr.Zero) return;
-        AttachToMpvChild();
-        if (GetClientRect(_hwnd, out var rc) && rc.Right > 0 && rc.Bottom > 0)
-            EnumChildWindows(_hwnd, (child, _) =>
-            {
-                // 只同步直接子窗口：mpv 内部更深层的窗口有自己的布局，
-                // 把它们也拉满宿主会造成黑条/画面重复残留
-                if (GetParent(child) != _hwnd) return true;
-                bool same = GetWindowRect(child, out var wr) &&
-                            wr.Right - wr.Left == rc.Right && wr.Bottom - wr.Top == rc.Bottom;
-                if (!same)
-                {
-                    MoveWindow(child, 0, 0, rc.Right, rc.Bottom, false);
-                    InvalidateRect(child, IntPtr.Zero, false); // 不擦除背景：擦除=白闪
-                    UpdateWindow(child);
-                }
-                // 尺寸没变（如中键无边框画面原样）绝不强制重画：流畅第一，不闪动
-                return true;
-            }, IntPtr.Zero);
-        if (ShowEmpty || ShowCover) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); }
-    }
-
-    public void RefreshEmpty()
-    {
-        if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
-    }
-
-    public void SetEmpty(string title, string sub)
-    {
-        _emptyTitle = title; _emptySub = sub; ShowEmpty = true; ShowCover = false;
-        HideMpvChild();
-        if (_hwnd != IntPtr.Zero) InvalidateRect(_hwnd, IntPtr.Zero, true);
-    }
-
-    public void HideEmpty()
-    {
-        ShowEmpty = false; ShowCover = false;
-        AttachToMpvChild();
-        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5); // SW_SHOW
-        SyncAndRedraw(); // 不擦除宿主背景，避免先白后画闪一下
-    }
-
-    private void HideMpvChild()
-    {
-        if (_mpvChild == IntPtr.Zero) AttachToMpvChild();
-        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0); // SW_HIDE，露出 GDI 空状态
-    }
-
-    /// <summary>
-    /// 子类化宿主本身 + 全部后代窗口转发鼠标/键盘。
-    /// mpv 用 wid 时可能直接接管宿主窗口过程，也可能在里面再建子窗口，
-    /// 只挂第一个子窗口会漏掉真正的画面窗口，导致鼠标功能全失效。
-    /// </summary>
-    public void AttachToMpvChild()
-    {
-        if (_hwnd == IntPtr.Zero) return;
-        _subProc ??= SubclassProc;
-        var targets = new List<IntPtr> { _hwnd };
-        EnumChildWindows(_hwnd, (child, _) => { targets.Add(child); return true; }, IntPtr.Zero);
-        foreach (IntPtr t in targets)
-        {
-            if (t != _hwnd && _mpvChild == IntPtr.Zero) _mpvChild = t;
-            if (_origProcs.ContainsKey(t)) continue;
-            IntPtr orig = SetWindowLongPtr(t, -4, Marshal.GetFunctionPointerForDelegate(_subProc));
-            if (orig != IntPtr.Zero) _origProcs[t] = orig;
-        }
-        if ((ShowEmpty || ShowCover) && _mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0);
-    }
-
-    private static bool IsMouseMsg(int msg) =>
-        msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x0207 or 0x0208 or 0x020A or 0x020B or 0x020C or 0x0200;
-    private static bool IsKeyMsg(int msg) => msg is 0x0100 or 0x0101 or 0x0104 or 0x0105;
-
-    private IntPtr SubclassProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam)
-    {
-        if (msg == 0x0021) return new IntPtr(3); // WM_MOUSEACTIVATE -> MA_NOACTIVATE：不抢键盘焦点
-        if (IsMouseMsg(msg)) MouseMessage?.Invoke(msg, wParam, lParam);
-        if (msg == 0x020B) return new IntPtr(1); // WM_XBUTTONDOWN 必须返回 TRUE 侧键才算已处理
-        if (IsKeyMsg(msg)) { KeyMessage?.Invoke(msg, wParam, lParam); return IntPtr.Zero; }
-        return _origProcs.TryGetValue(hwnd, out IntPtr orig)
-            ? CallWindowProc(orig, hwnd, msg, wParam, lParam) : IntPtr.Zero;
-    }
-
-    protected override HandleRef BuildWindowCore(HandleRef hwndParent)
-    {
-        const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPSIBLINGS = 0x04000000, SS_NOTIFY = 0x00000100;
-        _hwnd = CreateWindowEx(0, "STATIC", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOTIFY,
-            0, 0, 100, 100, hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        // STATIC 默认白底：最小化还原/重绘间隙会闪白屏，类背景改黑
-        SetClassLongPtr(_hwnd, -10, CreateSolidBrush(0x000000)); // GCLP_HBRBACKGROUND
-        return new HandleRef(this, _hwnd);
-    }
-
-    protected override void DestroyWindowCore(HandleRef hwnd)
-    {
-        foreach (var (hwnd2, orig) in _origProcs) SetWindowLongPtr(hwnd2, -4, orig);
-        _origProcs.Clear();
-        DestroyWindow(hwnd.Handle);
-    }
-
-    private RectNative ButtonRect(int w, int h) =>
-        new() { Left = w / 2 - 55, Top = h / 2 + 34, Right = w / 2 + 55, Bottom = h / 2 + 70 };
-
-    public bool IsInAddButton(int x, int y)
-    {
-        if (_hwnd == IntPtr.Zero || !GetClientRect(_hwnd, out var rc)) return false;
-        var b = ButtonRect(rc.Right, rc.Bottom);
-        return x >= b.Left && x <= b.Right && y >= b.Top && y <= b.Bottom;
-    }
-
-    private void PaintEmpty(IntPtr hwnd)
-    {
-        IntPtr hdc = BeginPaint(hwnd, out var ps);
-        GetClientRect(hwnd, out var rc);
-        int w = rc.Right, h = rc.Bottom;
-        IntPtr bgBrush = CreateSolidBrush(_bg);
-        FillRect(hdc, ref rc, bgBrush);
-        DeleteObject(bgBrush);
-        SetBkMode(hdc, 1); // TRANSPARENT
-        const uint DT_CENTER = 0x1, DT_VCENTER = 0x4, DT_SINGLELINE = 0x20, DT_WORDBREAK = 0x10;
-        IntPtr titleFont = CreateFontW(-23, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-        IntPtr old = SelectObject(hdc, titleFont);
-        SetTextColor(hdc, _text);
-        var titleRect = new RectNative { Left = 20, Top = h / 2 - 58, Right = w - 20, Bottom = h / 2 - 24 };
-        DrawTextW(hdc, _emptyTitle, -1, ref titleRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        IntPtr subFont = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
-        SelectObject(hdc, subFont);
-        SetTextColor(hdc, _muted);
-        var subRect = new RectNative { Left = 40, Top = h / 2 - 18, Right = w - 40, Bottom = h / 2 + 28 };
-        DrawTextW(hdc, _emptySub, -1, ref subRect, DT_CENTER | DT_WORDBREAK);
-        var btn = ButtonRect(w, h);
-        IntPtr accentBrush = CreateSolidBrush(_accent);
-        FrameRect(hdc, ref btn, accentBrush);
-        DeleteObject(accentBrush);
-        SetTextColor(hdc, _text);
-        DrawTextW(hdc, L.T("添加文件"), -1, ref btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(hdc, old);
-        DeleteObject(titleFont);
-        DeleteObject(subFont);
-        EndPaint(hwnd, ref ps);
-    }
-
-    protected override IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        if (msg == 0x000F) // WM_PAINT：绝不交回 STATIC 默认绘制（白底=白闪）
-        {
-            if (ShowEmpty) PaintEmpty(hwnd);
-            else
-            {
-                // 视频子窗盖住宿主：什么都不画，填主题色会在最小化还原时闪一帧黑/白
-                BeginPaint(hwnd, out var ps);
-                EndPaint(hwnd, ref ps);
-            }
-            handled = true; return IntPtr.Zero;
-        }
-        if (msg == 0x0014) { handled = true; return new IntPtr(1); } // WM_ERASEBKGND
-        if (msg == 0x0005) SyncAndRedraw(); // WM_SIZE 立即同步子窗尺寸，不等防抖
-        if (IsMouseMsg(msg)) MouseMessage?.Invoke(msg, wParam, lParam);
-        if (IsKeyMsg(msg)) KeyMessage?.Invoke(msg, wParam, lParam);
-        return base.WndProc(hwnd, msg, wParam, lParam, ref handled);
-    }
-}
-
 public partial class MainWindow : Window
 {
     private static readonly string[] VideoExts =
@@ -444,7 +176,7 @@ public partial class MainWindow : Window
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         };
         Activated += (_, _) => _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
-        SizeChanged += (_, _) => ScheduleRedraw();
+        SizeChanged += (_, _) => { ApplyWindowClip(); ScheduleRedraw(); };
         // 缩略图预览：回调只给原点，实际位置由 PositionThumbPreview 用
         // HorizontalOffset/VerticalOffset 直接设定，每次鼠标移动都精确跟随，
         // 不靠微小偏移增减去触发重定位（旧做法会跟不准鼠标尖）。
@@ -547,13 +279,13 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        _timer.Stop(); // 先停 UI 刷新，防销毁 mpv 后定时器再访问
         SetThreadExecutionState(0x80000000); // 释放防休眠
         SaveResume();
         _s.LastWindowLeft = Left; _s.LastWindowTop = Top;
         if (_s.RememberVolumeSpeed) _s.Volume = _mpv.GetDouble("volume", _s.Volume);
         _s.Save();
-        _thumbGen++;
-        _thumbMpv?.Dispose();
+        _thumbGen++; // 后台缩略图线程靠代号自行停；不在它使用中 Dispose，避免竞态崩溃
         _mpv.Dispose();
     }
 
@@ -626,6 +358,7 @@ public partial class MainWindow : Window
     private void PlayIndex(int index)
     {
         if (index < 0 || index >= _playlist.Count) return;
+        if (index == _currentIndex && _loadingPath != null) return; // 连点同一首不重复 loadfile 抖动
         if (!_mpvReady) { _pendingIndex = index; _currentIndex = index; return; }
         SaveResume();
         _eofHandled = false;
@@ -698,7 +431,10 @@ public partial class MainWindow : Window
             t.Tick += (_, _) => { t.Stop(); FitWindowToVideo(); };
             t.Start();
         }
-        StartThumbPregeneration(); // 后台预生成全片缩略图，悬停秒显
+        // 缩略图预生成延迟 3 秒再开始：刚打开视频先让主播放稳定，不抢解码造成卡顿/黑屏
+        var thumbDelay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        thumbDelay.Tick += (_, _) => { thumbDelay.Stop(); StartThumbPregeneration(); };
+        thumbDelay.Start();
         if (_s.ResumePosition && _currentIndex >= 0 &&
             _s.ResumePositions.TryGetValue(_playlist[_currentIndex].Path, out double pos) &&
             pos > 5 && pos < dur - 5)
@@ -780,6 +516,12 @@ public partial class MainWindow : Window
             SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002); // 持续 + 系统 + 显示
         else
             SetThreadExecutionState(0x80000000); // 暂停/关闭开关时释放
+        if (_refreshCount % 8 == 3 && _currentIndex >= 0 && dur > 0)
+        {
+            // 黑屏/卡加载自愈：文件已能播但空状态/子窗隐藏残留时自动恢复画面，不等用户点播放
+            if (_host.ShowEmpty && _loadingPath == null) _host.HideEmpty();
+            else if (!_host.ShowEmpty && !_host.ShowCover) _host.EnsureChildVisible();
+        }
         if (_refreshCount % 4 == 2 && _s.FitWindowToVideo && !_isSizing && !_fullscreen && !_borderless &&
             WindowState == WindowState.Normal && _host.ActualHeight > 0)
         {
@@ -788,7 +530,7 @@ public partial class MainWindow : Window
             if (want > 0)
             {
                 double have = _host.ActualWidth / _host.ActualHeight;
-                if (Math.Abs(want - have) / want > 0.01) FitWindowToVideo(anchorTopLeft: true);
+                if (Math.Abs(want - have) / want > 0.02) FitWindowToVideo(anchorTopLeft: true); // 2% 迟滞，防布局抖动反复缩放窗口
             }
         }
         if (_refreshCount % 20 == 0) SaveResume(); // 每 5 秒记续播位置
@@ -1011,6 +753,28 @@ public partial class MainWindow : Window
         return panel;
     }
 
+    // 滚轮放在倍速图标上：按倍速框档位相邻增减（0.50/1.00/1.25/1.50/2.00），不从 1 一点点加
+    private void OnSpeedWheel(object sender, MouseWheelEventArgs e)
+    {
+        e.Handled = true;
+        double[] steps = { 0.5, 1.0, 1.25, 1.5, 2.0 };
+        double cur = _s.RegularSpeed;
+        double next = e.Delta > 0
+            ? steps.FirstOrDefault(v => v > cur + 0.001, steps[^1])
+            : steps.LastOrDefault(v => v < cur - 0.001, steps[0]);
+        if (Math.Abs(next - cur) < 0.001) return;
+        _s.RegularSpeed = next; _s.Save();
+        if (!_longSpeedActive) _mpv.SetDouble("speed", next);
+        BtnSpeed.Content = $"{next:0.00}×";
+        Prompt($"倍速 {next:0.00}×");
+    }
+    // 滚轮放在音量图标上：每格增减 5
+    private void OnVolumeWheel(object sender, MouseWheelEventArgs e)
+    {
+        e.Handled = true;
+        SetVolume(_mpv.GetDouble("volume") + (e.Delta > 0 ? 5 : -5));
+    }
+
     private void OnVolumePanel(object sender, RoutedEventArgs e)
     {
         var popup = new Popup { PlacementTarget = BtnVolume, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
@@ -1109,195 +873,6 @@ public partial class MainWindow : Window
         _seeking = false;
     }
     private void OnProgressChanged(object sender, RoutedPropertyChangedEventArgs<double> e) { }
-    private void OnProgressHover(object sender, MouseEventArgs e)
-    {
-        double dur = _mpv.GetDouble("duration");
-        if (dur <= 0 || Progress.ActualWidth <= 0 || _currentIndex < 0) return;
-        double x = e.GetPosition(Progress).X;
-        double ratio = Math.Clamp(x / Progress.ActualWidth, 0, 1);
-        double time = dur * ratio;
-        string ab = _abA.HasValue && _abB.HasValue
-            ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
-        ThumbTime.Text = FormatTime(time) + ab;
-        // 鼠标尖 x 即缩略图中心点（四角对角线交点）所在的垂直线
-        _thumbCenterX = Math.Clamp(x, 0, Progress.ActualWidth);
-        if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
-        PositionThumbPreview();
-
-        int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
-        _thumbHoverBucket = bucket;
-        lock (_thumbLock)
-        {
-            if (_thumbCache.TryGetValue(bucket, out var cached))
-            {
-                ThumbImage.Source = cached.PixelWidth > 0 ? cached : null;
-                PositionThumbPreview(); // 图高可能变化，底边仍固定在进度条上方同一行
-                return;
-            }
-        }
-        // 磁盘缓存命中直接秒显；未命中优先插队生成（无防抖）
-        string file = _playlist[_currentIndex].Path;
-        var disk = LoadThumbFromDisk(file, bucket);
-        if (disk != null)
-        {
-            lock (_thumbLock) _thumbCache[bucket] = disk;
-            ThumbImage.Source = disk;
-            PositionThumbPreview();
-            return;
-        }
-        _thumbPriority = bucket;
-        StartThumbPregeneration();
-    }
-
-    // 缩略图中心点与鼠标尖同一垂直线：预览框宽固定 170，图居中，
-    // 故框左 = 鼠标尖 x - 85，中心点正对鼠标尖；仅在进度条两端
-    // 为不出窗口而钳制。垂直固定：框底边恒在进度条上方 6px 同一行，
-    // 图高变化时按实测高度重算，底边不漂移。
-    private void PositionThumbPreview()
-    {
-        if (!ThumbPopup.IsOpen || Progress.ActualWidth <= 0) return;
-        ThumbPreview.Measure(new Size(ThumbPreviewWidth, double.PositiveInfinity));
-        double height = ThumbPreview.DesiredSize.Height;
-        double left = Math.Clamp(_thumbCenterX - ThumbPreviewWidth / 2, 0,
-            Math.Max(0, Progress.ActualWidth - ThumbPreviewWidth));
-        ThumbPopup.HorizontalOffset = left;
-        ThumbPopup.VerticalOffset = -height - 6;
-    }
-
-    private void OnProgressLeave(object sender, MouseEventArgs e)
-    {
-        _thumbRequestId++;
-        _thumbHoverBucket = -1;
-        ThumbPopup.IsOpen = false;
-    }
-
-    private static string ThumbDiskDir(string file)
-    {
-        var fi = new FileInfo(file);
-        string key = file + "|" + (fi.Exists ? fi.LastWriteTimeUtc.Ticks + "|" + fi.Length : "0");
-        byte[] hash = System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(key));
-        string name = Convert.ToHexString(hash)[..16];
-        return Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData), "TMPV", "thumbs", name);
-    }
-
-    private BitmapImage? LoadThumbFromDisk(string file, int bucket)
-    {
-        string shot = Path.Combine(ThumbDiskDir(file), bucket + ".jpg");
-        if (!File.Exists(shot) || new FileInfo(shot).Length == 0) return null;
-        try
-        {
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 320;
-            bmp.UriSource = new Uri(shot);
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch { return null; }
-    }
-
-    // 后台预生成全片缩略图：独立实例、关键帧 seek、小图低质量、限速，
-    // 悬停档优先；播放丢帧增多时暂停让路，流畅第一。
-    private void StartThumbPregeneration()
-    {
-        if (_currentIndex < 0) return;
-        string file = _playlist[_currentIndex].Path;
-        double dur = _mpv.GetDouble("duration");
-        if (dur <= 0) return;
-        int gen = _thumbGen;
-        lock (_thumbLock)
-        {
-            if (_thumbWorkerRunning) return;
-            _thumbWorkerRunning = true;
-        }
-        var thread = new Thread(() =>
-        {
-            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-            try
-            {
-                double lastDropped = 0;
-                while (gen == _thumbGen)
-                {
-                    int bucket = -1;
-                    lock (_thumbLock)
-                    {
-                        if (_thumbPriority >= 0 && !_thumbCache.ContainsKey(_thumbPriority))
-                            bucket = _thumbPriority;
-                        else
-                            for (int i = 0; i < ThumbBuckets; i++)
-                                if (!_thumbCache.ContainsKey(i)) { bucket = i; break; }
-                    }
-                    if (bucket < 0) break; // 全片已生成完
-                    double dropped = _mpv.GetDouble("frame-drop-count");
-                    if (dropped - lastDropped > 5) Thread.Sleep(1000); // 播放卡顿先让路
-                    lastDropped = dropped;
-                    var img = LoadThumbFromDisk(file, bucket)
-                        ?? CaptureThumb(file, dur * (bucket + 0.5) / ThumbBuckets, bucket);
-                    if (img != null)
-                    {
-                        lock (_thumbLock) _thumbCache[bucket] = img;
-                        if (bucket == _thumbHoverBucket)
-                            Dispatcher.BeginInvoke(() =>
-                            {
-                                if (ThumbPopup.IsOpen && bucket == _thumbHoverBucket)
-                                {
-                                    ThumbImage.Source = img; // img 已 Freeze，可跨线程
-                                    PositionThumbPreview(); // 图高变化后底边仍固定同一行
-                                }
-                            });
-                    }
-                    else
-                    {
-                        // 生成失败标记占位避免死循环重试（悬停时只显示时间）
-                        var empty = new BitmapImage(); empty.Freeze(); // 后台创建必须冻结，否则 UI 赋值跨线程报错
-                        lock (_thumbLock) _thumbCache[bucket] = empty;
-                    }
-                    if (_thumbPriority == bucket) _thumbPriority = -1;
-                    Thread.Sleep(30); // 限速，不抢播放
-                }
-            }
-            catch { /* 预生成失败不影响播放 */ }
-            finally
-            {
-                lock (_thumbLock) _thumbWorkerRunning = false;
-                if (gen != _thumbGen) Dispatcher.BeginInvoke(StartThumbPregeneration); // 换视频后接续预生成
-            }
-        }) { IsBackground = true, Name = "tmpv-thumbs" };
-        thread.Start();
-    }
-
-    // 后台线程：独立 libmpv 实例 seek 到关键帧截图并存磁盘缓存，主播放实例完全不碰
-    private BitmapImage? CaptureThumb(string file, double time, int bucket)
-    {
-        _thumbMpv ??= new MpvPlayer();
-        if (!_thumbMpv.IsAvailable)
-        {
-            _thumbMpv.InitializeHeadless();
-            if (!_thumbMpv.IsAvailable) return null;
-        }
-        if (_thumbFile != file)
-        {
-            _thumbMpv.LoadFile(file);
-            _thumbFile = file;
-            for (int i = 0; i < 100 && _thumbMpv.GetDouble("duration") <= 0; i++) Thread.Sleep(20);
-            if (_thumbMpv.GetDouble("duration") <= 0) return null;
-        }
-        _thumbMpv.Command("seek", time.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
-        for (int i = 0; i < 150 && _thumbMpv.GetBool("seeking"); i++) Thread.Sleep(10);
-        Thread.Sleep(30); // 等帧就绪
-        string dir = ThumbDiskDir(file);
-        Directory.CreateDirectory(dir);
-        string shot = Path.Combine(dir, bucket + ".jpg");
-        if (File.Exists(shot)) File.Delete(shot);
-        _thumbMpv.ScreenshotToFile(shot);
-        for (int i = 0; i < 150 && !(File.Exists(shot) && new FileInfo(shot).Length > 0); i++) Thread.Sleep(10);
-        return LoadThumbFromDisk(file, bucket);
-    }
-
     // ---------- 顶栏 ----------
     private void OnMainMenu(object sender, RoutedEventArgs e)
     {
@@ -1337,7 +912,12 @@ public partial class MainWindow : Window
         Grid.SetRow(TxtResolution, sameLine ? 0 : 1);
         Grid.SetColumn(TxtResolution, sameLine ? 2 : 1);
         TxtResolution.Margin = sameLine ? new Thickness(10, 0, 0, 0) : new Thickness(0);
-        TxtResolution.FontSize = sameLine ? 12 : 11;
+        // 一行/两行都水平对齐：第一行固定 32 高，TMPV/文件名/分辨率/右侧图标中心同一水平线；
+        // 两行时第二行固定 20 高，分辨率在第二行居中，TMPV/三条杠/右侧图标在两行中间居中
+        TopRow2.Height = new GridLength(sameLine ? 0 : 20);
+        TxtResolution.Height = sameLine ? 32 : 20;
+        TxtResolution.Padding = sameLine ? new Thickness(0, 7, 0, 0) : new Thickness(0, 2, 0, 0);
+        TxtResolution.FontSize = sameLine ? 13 : 11;
     }
 
     private void OnThemeToggle(object sender, RoutedEventArgs e)
@@ -1391,6 +971,16 @@ public partial class MainWindow : Window
         }
     }
 
+    // 主窗口四角跟全局圆角/方角：内容裁剪到圆角内，全屏/无边框不裁
+    private void ApplyWindowClip()
+    {
+        bool rounded = _s.UiStyle != "Win10方角" && !_fullscreen && !_borderless &&
+                       WindowState != WindowState.Maximized;
+        RootGrid.Clip = rounded && ActualWidth > 0 && ActualHeight > 0
+            ? new RectangleGeometry(new Rect(0, 0, ActualWidth, ActualHeight), 8, 8)
+            : null;
+    }
+
     internal void ApplyTheme()
     {
         bool dark = ThemeHelper.IsDark(_s);
@@ -1416,12 +1006,14 @@ public partial class MainWindow : Window
             ((SolidColorBrush)res["MutedBrush"]).Color,
             ((SolidColorBrush)res["AccentBrush"]).Color);
         bool rounded = _s.UiStyle != "Win10方角";
+        _host.Rounded = rounded;
         res["CornerRadius"] = new CornerRadius(rounded ? 7 : 0);
         res["TrackRadius"] = new CornerRadius(rounded ? 4 : 0);
         res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
         ThemeHelper.ApplyToAllWindows(); // 所有窗口标题栏/边框/圆角跟主题
+        ApplyWindowClip();
         if (!string.IsNullOrEmpty(_s.BackgroundImage) && File.Exists(_s.BackgroundImage))
         {
             try
@@ -2056,345 +1648,6 @@ public partial class MainWindow : Window
         });
     }
 
-    // ---------- 媒体详情 / Tab 叠加 ----------
-    // 简洁显示：该是哪一个就显示哪一个，不把 mpv 的整串候选/描述全显示出来
-    private string ContainerName(string path)
-    {
-        string ext = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
-        if (ext.Length > 0) return ext;
-        string fmt = _mpv.GetString("file-format") ?? "";
-        string first = fmt.Split(',')[0].Trim().ToUpperInvariant();
-        return first.Length > 0 ? first : "—";
-    }
-    private static string CodecName(string? codec) => (codec ?? "").Trim().ToLowerInvariant() switch
-    {
-        "h264" or "avc" => "H.264",
-        "hevc" or "h265" => "H.265",
-        "av1" => "AV1",
-        "vp9" => "VP9",
-        "vp8" => "VP8",
-        "mpeg4" => "MPEG-4",
-        "mpeg2video" => "MPEG-2",
-        "aac" => "AAC",
-        "mp3" => "MP3",
-        "ac3" => "AC3",
-        "eac3" => "E-AC3",
-        "dts" => "DTS",
-        "flac" => "FLAC",
-        "opus" => "Opus",
-        "vorbis" => "Vorbis",
-        "pcm_s16le" or "pcm_s24le" or "pcm_s32le" => "PCM",
-        "" => "—",
-        var c => c.ToUpperInvariant(),
-    };
-    private string TrackCodec(string type)
-    {
-        var json = _mpv.GetJson("track-list");
-        if (json != null)
-            foreach (var t in json.Value.EnumerateArray())
-                if (t.TryGetProperty("type", out var tp) && tp.GetString() == type &&
-                    t.TryGetProperty("selected", out var sel) && sel.GetBoolean() &&
-                    t.TryGetProperty("codec", out var c))
-                    return CodecName(c.GetString());
-        // 兜底：video-codec/audio-codec 是长描述，只取第一个词映射
-        string desc = _mpv.GetString(type == "video" ? "video-codec" : "audio-codec") ?? "";
-        return CodecName(desc.Split(' ', '/')[0]);
-    }
-    private string PixelFormatName()
-    {
-        // video-params/pixelformat 在硬解时是 d3d11 等表面格式，不是实际像素格式
-        string vf = _mpv.GetString("video-format") ?? "";
-        if (vf.Length > 0) return vf;
-        string pf = _mpv.GetString("video-params/pixelformat") ?? "";
-        if (pf is "d3d11" or "dxva2" or "vaapi" or "videotoolbox" or "cuda" or "vulkan")
-        {
-            string hw = _mpv.GetString("video-params/hw-pixelformat") ?? "";
-            if (hw.Length > 0) return hw;
-        }
-        return pf.Length > 0 ? pf : "—";
-    }
-    private string ColorName()
-    {
-        string prim = (_mpv.GetString("video-params/primaries") ?? "").ToLowerInvariant();
-        string gamma = (_mpv.GetString("video-params/gamma") ?? "").ToLowerInvariant();
-        string p = prim switch
-        {
-            "bt.709" => "BT.709",
-            "bt.2020" => "BT.2020",
-            _ when prim.StartsWith("bt.601") => "BT.601",
-            "display-p3" => "Display P3",
-            "" => "",
-            _ => prim.ToUpperInvariant(),
-        };
-        string g = gamma switch
-        {
-            "pq" => "HDR10 (PQ)",
-            "hlg" => "HLG",
-            "" => "",
-            _ => "SDR",
-        };
-        string r = string.Join(" / ", new[] { p, g }.Where(x => x.Length > 0));
-        return r.Length > 0 ? r : "—";
-    }
-    private string AudioTrackName()
-    {
-        var tracks = Tracks("audio");
-        var sel = tracks.FirstOrDefault(t => t.Selected);
-        if (sel.Label == null) return tracks.Count > 0 ? tracks[0].Label : "—";
-        return sel.Label;
-    }
-    internal string BuildMediaInfoText()
-    {
-        string path = _currentIndex >= 0 ? _playlist[_currentIndex].Path : "";
-        var fi = File.Exists(path) ? new FileInfo(path) : null;
-        string F(string name) => _mpv.GetString(name) is { Length: > 0 } v ? v : "—";
-        double dur0 = _mpv.GetDouble("duration");
-        double inBitrate = fi != null && dur0 > 0 ? fi.Length * 8.0 / dur0 : 0; // 输入=文件平均码率，固定
-        double outBitrate = _mpv.GetDouble("video-bitrate"); // 实时值，数字原地变
-        string Mbps(double b) => b > 0 ? $"{b / 1_000_000:0.0} Mbps" : "—";
-        return string.Join("\n",
-            $"{L.T("文件")}  {path}",
-            $"{L.T("大小")}  {(fi != null ? $"{fi.Length / 1024.0 / 1024:0.0} MB" : "—")}    {L.T("容器")}  {ContainerName(path)}",
-            $"{L.T("时长")}  {FormatTime(_mpv.GetDouble("duration"))}    {L.T("文件修改时间")}  {(fi != null ? fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—")}",
-            L.T("视频输入信息"),
-            $"{L.T("分辨率")}  {(int)_mpv.GetDouble("video-params/w")}×{(int)_mpv.GetDouble("video-params/h")}    {L.T("视频编码")}  {TrackCodec("video")}",
-            $"{L.T("像素格式")}  {PixelFormatName()}    {L.T("色彩/动态范围")}  {ColorName()}",
-            $"{L.T("帧率")}  {_mpv.GetDouble("container-fps"):0.##} fps    {L.T("视频码率")}  {Mbps(inBitrate)}",
-            L.T("视频输出信息"),
-            $"{L.T("分辨率")}  {(int)_mpv.GetDouble("dwidth")}×{(int)_mpv.GetDouble("dheight")}    {L.T("视频编码")}  {TrackCodec("video")}",
-            $"{L.T("像素格式")}  {PixelFormatName()}    {L.T("色彩/动态范围")}  {ColorName()}",
-            $"{L.T("帧率")}  {_mpv.GetDouble("estimated-vf-fps"):0.0} fps    {L.T("视频码率")}  {Mbps(outBitrate)}",
-            $"{L.T("解码器")}  {(F("hwdec-current") == "no" ? L.T("软解") : L.T("硬解") + " " + F("hwdec-current"))}    {L.T("丢帧")}  {(int)_mpv.GetDouble("frame-drop-count")}",
-            L.T("音频与字幕"),
-            $"{L.T("音频编码")}  {TrackCodec("audio")}    {L.T("音轨")}  {AudioTrackName()}",
-            $"{L.T("字幕轨")}  {string.Join(" / ", Tracks("sub").Select(t => t.Label))}");
-    }
-
-    private void ToggleTabOverlay()
-    {
-        _tabOverlay = !_tabOverlay;
-        if (_tabOverlay) _mpv.ShowOverlayText(BuildMediaInfoText());
-        else _mpv.HideOverlay();
-    }
-
-    private List<(string Group, string Label, Func<string> Value)> MediaFields()
-    {
-        string path = _currentIndex >= 0 ? _playlist[_currentIndex].Path : "";
-        string F(string name) => _mpv.GetString(name) is { Length: > 0 } v ? v : "—";
-        string Mbps(double b) => b > 0 ? $"{b / 1_000_000:0.0} Mbps" : "—";
-        string Res(string w, string h) =>
-            _mpv.GetDouble(w) > 0 ? $"{(int)_mpv.GetDouble(w)}×{(int)_mpv.GetDouble(h)}" : "—";
-        return new()
-        {
-            (L.T("文件"), L.T("文件"), () => path),
-            (L.T("文件"), L.T("大小"), () => File.Exists(path) ? $"{new FileInfo(path).Length / 1024.0 / 1024:0.0} MB" : "—"),
-            (L.T("文件"), L.T("容器"), () => ContainerName(path)),
-            (L.T("文件"), L.T("时长"), () => FormatTime(_mpv.GetDouble("duration"))),
-            (L.T("文件"), L.T("文件修改时间"), () => File.Exists(path) ? new FileInfo(path).LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—"),
-            (L.T("视频输入信息"), L.T("分辨率"), () => Res("video-params/w", "video-params/h")),
-            (L.T("视频输入信息"), L.T("视频编码"), () => TrackCodec("video")),
-            (L.T("视频输入信息"), L.T("像素格式"), () => PixelFormatName()),
-            (L.T("视频输入信息"), "色彩 / 动态范围", () => ColorName()),
-            (L.T("视频输入信息"), L.T("帧率"), () => _mpv.GetDouble("container-fps") > 0 ? $"{_mpv.GetDouble("container-fps"):0.##} fps" : "—"),
-            (L.T("视频输入信息"), L.T("视频码率"), () => File.Exists(path) && _mpv.GetDouble("duration") > 0
-                ? Mbps(new FileInfo(path).Length * 8.0 / _mpv.GetDouble("duration")) : "—"),
-            (L.T("视频输出信息"), L.T("分辨率"), () => Res("dwidth", "dheight")),
-            (L.T("视频输出信息"), L.T("视频编码"), () => TrackCodec("video")),
-            (L.T("视频输出信息"), L.T("像素格式"), () => PixelFormatName()),
-            (L.T("视频输出信息"), "色彩 / 动态范围", () => ColorName()),
-            (L.T("视频输出信息"), L.T("帧率"), () => _mpv.GetDouble("estimated-vf-fps") > 0 ? $"{_mpv.GetDouble("estimated-vf-fps"):0.0} fps" : "—"),
-            (L.T("视频输出信息"), L.T("视频码率"), () => Mbps(_mpv.GetDouble("video-bitrate"))),
-            (L.T("视频输出信息"), L.T("解码器"), () => F("hwdec-current") == "no" ? L.T("软解") : L.T("硬解") + " " + F("hwdec-current")),
-            (L.T("视频输出信息"), L.T("丢帧"), () => ((int)_mpv.GetDouble("frame-drop-count")).ToString()),
-            (L.T("音频与字幕"), L.T("音频编码"), () => TrackCodec("audio")),
-            (L.T("音频与字幕"), L.T("音轨"), () => AudioTrackName()),
-            (L.T("音频与字幕"), L.T("字幕轨"), () => string.Join(" / ", Tracks("sub").Select(t => t.Label)) is { Length: > 0 } a ? a : "—"),
-        };
-    }
-
-    private void OnMediaDetails(object sender, RoutedEventArgs e)
-    {
-        var win = new Window
-        {
-            Title = L.T("媒体详情"), Width = 680, Height = 540, Owner = this,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
-        win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
-        win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
-        ThemeHelper.HideWindowIcon(win); // 所有窗口不放图标
-        // 两列并排：左标签 左值 右标签 右值，四列对齐
-        var grid = new Grid { Margin = new Thickness(16) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var fields = MediaFields();
-        var valueBlocks = new List<(TextBlock Block, Func<string> Value)>();
-        int row = 0;
-        string? lastGroup = null;
-        void AddRow() => grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        for (int i = 0; i < fields.Count;)
-        {
-            var f = fields[i];
-            if (f.Group != lastGroup)
-            {
-                lastGroup = f.Group;
-                // 「文件」组第一行字段名也是「文件」，不再重复显示分组标题
-                if (f.Group is "文件" or "File") continue;
-                AddRow();
-                var head = new TextBlock { Text = L.T(f.Group), FontWeight = FontWeights.Bold,
-                    Margin = new Thickness(0, row == 0 ? 0 : 14, 0, 6) };
-                head.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-                Grid.SetRow(head, row); Grid.SetColumnSpan(head, 4);
-                grid.Children.Add(head);
-                row++;
-                continue;
-            }
-            AddRow();
-            for (int col = 0; col < 2 && i < fields.Count && fields[i].Group == lastGroup; col++, i++)
-            {
-                var field = fields[i];
-                var label = new TextBlock { Text = L.T(field.Label), Margin = new Thickness(0, 3, 8, 3) };
-                label.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
-                var value = new TextBlock { Text = field.Value(), Margin = new Thickness(0, 3, 16, 3),
-                    TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = field.Value() };
-                Grid.SetRow(label, row); Grid.SetColumn(label, col * 2);
-                Grid.SetRow(value, row); Grid.SetColumn(value, col * 2 + 1);
-                if (field.Label is "文件" or "File") Grid.SetColumnSpan(value, 3);
-                grid.Children.Add(label); grid.Children.Add(value);
-                valueBlocks.Add((value, field.Value));
-                if (field.Label is "文件" or "File") { i++; break; }
-            }
-            row++;
-        }
-        win.Content = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        ThemeHelper.ApplyToWindow(win);
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-        timer.Tick += (_, _) =>
-        {
-            foreach (var (block, value) in valueBlocks) block.Text = value(); // 输出码率一个数字实时变
-        };
-        timer.Start();
-        win.Closed += (_, _) => timer.Stop();
-        win.ShowDialog();
-    }
-
-    // ---------- 右键菜单（级数不限） ----------
-    private ContextMenu BuildVideoMenu()
-    {
-        var subtitle = new MenuItem { Header = L.T("字幕") };
-        subtitle.Items.Add(Item("关闭字幕", () => _mpv.SetString("sid", "no")));
-        foreach (var t in Tracks("sub"))
-            subtitle.Items.Add(Item(t.Label, () => _mpv.SetString("sid", t.Id.ToString()), t.Selected));
-        subtitle.Items.Add(Item("加载外挂字幕…", () =>
-        {
-            var dlg = new OpenFileDialog { Filter = L.T("字幕|*.srt;*.ass;*.ssa;*.vtt|所有文件|*.*") };
-            if (dlg.ShowDialog() == true) _mpv.Command("sub-add", dlg.FileName, "select");
-        }));
-
-        var audio = new MenuItem { Header = L.T("音轨") };
-        foreach (var t in Tracks("audio"))
-            audio.Items.Add(Item(t.Label, () => _mpv.SetString("aid", t.Id.ToString()), t.Selected));
-
-        var speed = Item("倍速", () => OnSpeedPanel(this, new RoutedEventArgs()),
-            gesture: ShortcutText("倍速面板"));
-
-        var mode = new MenuItem { Header = L.T("播放模式") };
-        foreach (string m in PlayModes)
-        {
-            string captured = m;
-            mode.Items.Add(Item(m, () => SetPlayMode(captured), _s.PlayMode == m,
-                iconGeometry: PlayModeGeometry(m)));
-        }
-
-        var chapters = new MenuItem { Header = L.T("章节") };
-        var chapterJson = _mpv.GetJson("chapter-list");
-        if (chapterJson != null && chapterJson.Value.GetArrayLength() > 0)
-        {
-            int i = 0;
-            foreach (var ch in chapterJson.Value.EnumerateArray())
-            {
-                int index = i++;
-                string title = ch.TryGetProperty("title", out var t) ? t.GetString() ?? $"{L.T("章节")} {index + 1}" : $"{L.T("章节")} {index + 1}";
-                chapters.Items.Add(Item(title, () => _mpv.SetString("chapter", index.ToString())));
-            }
-        }
-        else chapters.Items.Add(new MenuItem { Header = L.T("（此文件无章节）"), IsEnabled = false });
-
-        var aspect = new MenuItem { Header = L.T("画面比例与裁切") };
-        foreach (var (label, value) in new[]
-                 { ("原始比例", "-1"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9") })
-        {
-            string captured = value;
-            aspect.Items.Add(Item(label, () =>
-            {
-                _mpv.SetString("keepaspect", "yes");
-                _mpv.SetString("video-aspect-override", captured);
-                _mpv.SetDouble("panscan", 0);
-            }));
-        }
-        aspect.Items.Add(Item("铺满裁切", () => _mpv.SetDouble("panscan", 1)));
-        aspect.Items.Add(Item("拉伸铺满", () => { _mpv.SetString("video-aspect-override", "-1"); _mpv.SetString("keepaspect", "no"); }));
-
-        var rotate = new MenuItem { Header = L.T("旋转画面") };
-        rotate.Items.Add(Item("顺时针旋转 90°", () => SetRotate(_rotate + 90), gesture: ShortcutText("旋转画面")));
-        rotate.Items.Add(Item("逆时针旋转 90°", () => SetRotate(_rotate - 90)));
-        rotate.Items.Add(Item("旋转 180°", () => SetRotate(_rotate + 180)));
-        rotate.Items.Add(Item("恢复正常", () => SetRotate(0)));
-
-        var delay = new MenuItem { Header = L.T("字幕/音频延迟") };
-        foreach (double d in new[] { -0.5, 0.0, 0.5 })
-        {
-            double captured = d;
-            delay.Items.Add(Item($"{L.T("字幕延迟")} {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("sub-delay", captured)));
-            delay.Items.Add(Item($"{L.T("音频延迟")} {d:+0.0;-0.0;0.0}s", () => _mpv.SetDouble("audio-delay", captured)));
-        }
-
-        var recent = new MenuItem { Header = L.T("最近播放") };
-        if (!_s.RecentEnabled || _s.RecentFiles.Count == 0)
-            recent.Items.Add(new MenuItem { Header = L.T("（无）"), IsEnabled = false });
-        else
-        {
-            foreach (string f in _s.RecentFiles.Take(15))
-            {
-                string captured = f;
-                recent.Items.Add(Item(Path.GetFileName(f), () => OpenPaths(new[] { captured })));
-            }
-            recent.Items.Add(new Separator());
-            recent.Items.Add(Item("清空最近播放", () => { _s.RecentFiles.Clear(); _s.Save(); }));
-        }
-
-        var items = new List<object>
-        {
-            Item("暂停 / 播放", TogglePause, gesture: ShortcutText("播放/暂停")),
-            Item("上一个视频", () => PlayIndex(_currentIndex - 1), gesture: ShortcutText("上一首")),
-            Item("下一个视频", () => PlayIndex(_currentIndex + 1), gesture: ShortcutText("下一首")),
-            Item("复制当前帧", CopyFrameToClipboard, gesture: ShortcutText("复制当前帧")),
-            Item("导出当前帧", ExportFrame),
-            subtitle, audio, speed, mode, chapters, aspect, rotate, delay,
-            Item("记住位置续播", () => { _s.ResumePosition = !_s.ResumePosition; _s.Save(); }, _s.ResumePosition),
-            recent,
-            Item("全屏播放", ToggleFullscreen, gesture: ShortcutText("全屏")),
-        };
-        // 退出全屏：仅全屏时显示，点击退出全屏恢复窗口
-        if (_fullscreen)
-            items.Add(Item("退出全屏", ToggleFullscreen, gesture: ShortcutText("全屏")));
-        items.Add(Item("无边框（只展示视频）", EnterBorderless));
-        items.Add(Item("媒体详情", () => OnMediaDetails(this, new RoutedEventArgs()), gesture: ShortcutText("媒体信息")));
-        items.Add(Item("设置", () => OnSettings(this, new RoutedEventArgs())));
-        items.Add(Item("关于", ShowAbout));
-        items.Add(new Separator());
-        items.Add(Item("关闭软件", QuitApp));
-        return Menu(items.ToArray());
-    }
-
-    private void SetRotate(int degrees)
-    {
-        _rotate = ((degrees % 360) + 360) % 360;
-        _mpv.SetString("video-rotate", _rotate.ToString());
-        FitWindowToVideo(); // 旋转后宽高比互换，画面框同步适配
-    }
-
     /// <summary>
     /// 画面框比例跟随视频：横屏/竖屏都不留多余黑边。保持窗口中心，
     /// 按视频显示宽高比调整窗口尺寸（播放列表/顶栏/底栏占位不变），
@@ -2456,7 +1709,10 @@ public partial class MainWindow : Window
         if (!isButton && msg != 0x0200 && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
             lParam.ToInt64() == _lastMouseL && (now - _lastMouseAt).TotalMilliseconds < 30) return;
         _lastMouseMsg = msg; _lastMouseW = wParam.ToInt64(); _lastMouseL = lParam.ToInt64(); _lastMouseAt = now;
-        Dispatcher.Invoke(() =>
+        // 鼠标移动消息极频繁：普通移动直接丢弃，绝不逐条 Dispatcher.Invoke 堵 UI 线程造成卡顿；
+        // 只有全屏唤出底栏、放大后拖动画面才需要处理
+        if (msg == 0x0200 && !_fullscreen && (wParam.ToInt64() & 0x0001) == 0) return;
+        Dispatcher.BeginInvoke(() =>
         {
             int x = (short)(lParam.ToInt64() & 0xFFFF);
             int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
@@ -2616,7 +1872,7 @@ public partial class MainWindow : Window
     // 视频区原生窗口转发的键盘消息（焦点在 mpv 子窗口时 WPF 收不到，必须走这里）
     private void OnVideoKey(int msg, IntPtr wParam, IntPtr lParam)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             var key = KeyInterop.KeyFromVirtualKey((int)wParam);
             var mods = ModifierKeys.None;
