@@ -113,21 +113,18 @@ public partial class MainWindow : Window
     private double _playlistWidthBeforeHide = double.NaN;
     private bool _playlistWasMaximized; // 最大化时隐藏列表收窗宽，显示时恢复最大化，视频不动 // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
     private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
-    // 统一最小窗口（横竖屏一套）：任何 Width/Height 计算先钳制正数，
-    // 窗口绝不被算成负宽/极窄（Width=-4 报错、任务栏消失、关不掉的根源）
-    private const double MinWindowWidth = 480, MinWindowHeight = 300; // 横屏最小 480×300
-    private double _aspectCache; // 当前视频显示宽高比缓存，算竖屏最小宽不逐条读 mpv
-    // 两套规矩：横屏最小 480×300；竖屏最小宽单独放开，按竖屏比例+
-    // 播放列表占位计算（最小高 300 时的整窗宽），不堵左右拖。
+    // 两套最小窗口规矩：横屏 480×300，竖屏倒过来 300×480。
+    // 任何 Width/Height 计算先钳制正数，窗口绝不被算成负宽/极窄
+    // （Width=-4 报错、任务栏消失、关不掉的根源）。
+    private const double LandscapeMinWidth = 480, LandscapeMinHeight = 300;
+    private const double PortraitMinWidth = 300, PortraitMinHeight = 480;
+    private double _aspectCache; // 当前视频显示宽高比缓存，判横/竖屏不逐条读 mpv
     private (double W, double H) EffectiveMinSize()
     {
-        double aspect = _aspectCache;
-        if (aspect <= 0 || aspect >= 1) return (MinWindowWidth, MinWindowHeight);
-        double chromeW = _playlistVisible ? 231 : 0; // 播放列表 230 + 分割线 1
-        double chromeH = _host.ActualHeight > 0
-            ? Math.Max(0, ActualHeight - _host.ActualHeight) : 132;
-        double w = chromeW + Math.Max(50, MinWindowHeight - chromeH) * aspect;
-        return (Math.Clamp(w, 180, MinWindowWidth), MinWindowHeight);
+        // 无视频/宽高比未就绪/正方形按横屏规矩；高大于宽才是竖屏。
+        return _currentIndex >= 0 && _aspectCache > 0 && _aspectCache < 1
+            ? (PortraitMinWidth, PortraitMinHeight)
+            : (LandscapeMinWidth, LandscapeMinHeight);
     }
     private void UpdateWindowMinSize()
     {
@@ -200,7 +197,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Icon = ThemeHelper.AppIcon; // 任务栏/Alt-Tab 定版图标（无标题栏不显示图标）
-        ShowInTaskbar = true; MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
+        ShowInTaskbar = true; MinWidth = LandscapeMinWidth; MinHeight = LandscapeMinHeight;
         PlaylistBox.ItemsSource = _playlist;
         PlaylistBox.SelectionChanged += (_, _) =>
         {
@@ -1135,7 +1132,7 @@ public partial class MainWindow : Window
         // 不再相对 RootGrid 算偏移（曾出现列表不在最右、右侧还露视频）
         var bounds = CurrentMonitorBounds(); // 仅全屏：贴屏幕最右边
         PlaylistPanel.Width = 230;
-        PlaylistPanel.Height = SafeSize(bounds.Height, MinWindowHeight);
+        PlaylistPanel.Height = SafeSize(bounds.Height, 50); // 全屏覆盖层贴屏高，不套窗口最小尺寸
         FullscreenPlaylistPopup.HorizontalOffset = bounds.Right - 230;
         FullscreenPlaylistPopup.VerticalOffset = bounds.Top;
         FullscreenPlaylistPopup.IsOpen = true;
@@ -1467,7 +1464,7 @@ public partial class MainWindow : Window
                 WindowState = WindowState.Normal;
                 Left = l; Top = tp;
                 Width = SafeSize(w - listW, EffectiveMinSize().W);
-                Height = SafeSize(h, MinWindowHeight);
+                Height = SafeSize(h, EffectiveMinSize().H);
             }
             else if (show && _playlistWasMaximized)
             {
@@ -1501,7 +1498,7 @@ public partial class MainWindow : Window
                 ApplyPlaylistVisibility();
             }
         }
-        finally { _chromeToggle = false; UpdateWindowMinSize(); } // 列表显隐改变竖屏最小宽计算
+        finally { _chromeToggle = false; UpdateWindowMinSize(); } // 列表显隐后仍按横/竖屏两套最小规矩
         // 不 Unpin：视频小窗继续锁死，直到用户拖动/缩放/全屏/新视频
     }
     private void ApplyPlaylistVisibility()
@@ -1634,16 +1631,15 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 四边四角拖动整个播放器等比例缩放（WM_SIZING），横竖屏同一套：
-    /// 以拖动开始的整窗比例为基准（有视频时按视频比例+边框占位算理想
-    /// 整窗比例，黑边当下消除），拖哪条边都按同一缩放比同步另一边。
-    /// 不写死大最小宽：地板只防负宽/极窄，竖屏缩小后左右照样能拖；
-    /// 超出工作区时整窗等比收回，绝不用高度上限反推宽度把横向拖动顶回去。
+    /// 四边四角拖动整个播放器等比例缩放（WM_SIZING）：
+    /// 以拖动开始的整窗比例为基准，拖哪条边都按同一缩放比同步另一边；
+    /// 开启画面比例跟随时，再按视频比例+边框占位算理想整窗比例，
+    /// 黑边当下消除。最小尺寸两套规矩：横屏 480×300、竖屏 300×480；
+    /// 超出工作区时整窗等比收回，不把横向/纵向拖动顶回去。
     /// </summary>
     private bool ConstrainSizing(IntPtr hwnd, int edge, IntPtr lParam)
     {
-        if (!_s.FitWindowToVideo || _fullscreen || _borderless ||
-            WindowState != WindowState.Normal) return false;
+        if (_fullscreen || _borderless || WindowState != WindowState.Normal) return false;
         var r = Marshal.PtrToStructure<RectNative>(lParam);
         if (!_hasSizingStart)
         {
@@ -1657,7 +1653,7 @@ public partial class MainWindow : Window
         double sx = dpi.DpiScaleX, sy = dpi.DpiScaleY;
         // 理想整窗比例：视频区按实际宽高比，边框占位（顶/底栏/列表）不变
         double ratio = startW / startH;
-        double aspect = _currentIndex >= 0 && !_host.ShowEmpty ? VideoAspect() : 0;
+        double aspect = _s.FitWindowToVideo && _currentIndex >= 0 && !_host.ShowEmpty ? VideoAspect() : 0;
         if (aspect > 0 && _host.ActualWidth > 0 && _host.ActualHeight > 0)
         {
             double chromeW = Math.Max(0, ActualWidth - _host.ActualWidth) * sx;
@@ -1684,14 +1680,17 @@ public partial class MainWindow : Window
                 ? userW / startW : userH / startH;
         else if (left || right) scale = userW / startW;
         else scale = userH / startH;
-        double w = startW * scale, h = w / ratio;
-        // 低地板整比钳制：只防极窄/负宽，不堵正常缩小
-        var (minW, minH) = EffectiveMinSize(); // 横屏 480×300，竖屏最小宽按比例/列表放开
-        double floorW = minW * sx, floorH = minH * sy;
-        if (w < floorW) { w = floorW; h = w / ratio; }
-        if (h < floorH) { h = floorH; w = h * ratio; }
-        if (w > maxW) { w = maxW; h = w / ratio; }
-        if (h > maxH) { h = maxH; w = h * ratio; }
+        double w = startW * scale;
+        // 两套最小规矩整比钳制：横屏 480×300、竖屏 300×480。
+        // w 同时满足最小宽与最小高（w >= minH×ratio），另一边由 ratio
+        // 同步，绝不先后钳制把已满足的一边又顶回去；工作区更小时以
+        // 工作区为上限，仍保持等比例。
+        var (minW, minH) = EffectiveMinSize();
+        double minWholeW = Math.Max(minW * sx, minH * sy * ratio);
+        double maxWholeW = Math.Min(maxW, maxH * ratio);
+        w = maxWholeW > 0 ? Math.Clamp(w, Math.Min(minWholeW, maxWholeW), maxWholeW)
+                          : Math.Max(w, minWholeW);
+        double h = w / ratio;
         int iw = Math.Max(1, (int)Math.Round(w)), ih = Math.Max(1, (int)Math.Round(h));
         // 锚定未拖动边：拖左锚右、拖上锚下、单边横拖锚顶、单边纵拖锚左
         if (left) r.Left = r.Right - iw; else r.Right = r.Left + iw;
@@ -1909,13 +1908,13 @@ public partial class MainWindow : Window
             // 底栏/播放列表移入 Popup 独立顶层：原生视频子窗空域限制下
             // 普通覆盖层会被画面盖住；Popup 才能浮在全屏画面上弹出
             if (BottomBar.Parent is Panel bp) bp.Children.Remove(BottomBar);
-            BottomBar.Width = SafeSize(ActualWidth, MinWindowWidth);
+            BottomBar.Width = SafeSize(ActualWidth, 50); // 全屏底栏贴屏宽，不套窗口最小尺寸
             BottomBar.Visibility = Visibility.Visible;
             FullscreenBarPopup.Child = BottomBar;
             FullscreenBarPopup.IsOpen = false;
             if (PlaylistPanel.Parent is Panel pp) pp.Children.Remove(PlaylistPanel);
             PlaylistPanel.Width = 230;
-            PlaylistPanel.Height = SafeSize(ActualHeight, MinWindowHeight);
+            PlaylistPanel.Height = SafeSize(ActualHeight, 50); // 全屏播放列表贴屏高，不套窗口最小尺寸
             PlaylistPanel.Visibility = Visibility.Visible;
             FullscreenPlaylistPopup.Child = PlaylistPanel;
             FullscreenPlaylistPopup.IsOpen = false;
@@ -1956,7 +1955,7 @@ public partial class MainWindow : Window
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
-        MinWidth = 0; MinHeight = 0; // 仅沉浸期间放开，退出立即恢复统一最小
+        MinWidth = 0; MinHeight = 0; // 仅沉浸期间放开，退出立即恢复横/竖屏最小规矩
         WindowState = WindowState.Normal;
         Left = bounds.Left; Top = bounds.Top;
         Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
@@ -1974,7 +1973,7 @@ public partial class MainWindow : Window
         BottomBar.Visibility = Visibility.Visible;
         if (FullscreenBarPopup.IsOpen) return; // 已贴最下面弹出，鼠标移动不重算不抖
         var bounds = CurrentMonitorBounds(); // 仅全屏：贴屏幕最下面
-        BottomBar.Width = SafeSize(bounds.Width, MinWindowWidth);
+        BottomBar.Width = SafeSize(bounds.Width, 50); // 全屏底栏贴屏宽，不套窗口最小尺寸
         BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
         double barH = Math.Max(24, BottomBar.DesiredSize.Height);
         FullscreenBarPopup.HorizontalOffset = bounds.Left;
@@ -1994,7 +1993,7 @@ public partial class MainWindow : Window
         // 不刷新视频。fitAfter 旧逻辑已删（退出后改比例=视频被动）。
         if (pinVideo) PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
         if (!_hasPrevBounds || _prevBounds.Width <= 0 || _prevBounds.Height <= 0)
-            _prevBounds = new Rect(Left, Top, SafeSize(Width, MinWindowWidth), SafeSize(Height, MinWindowHeight));
+            _prevBounds = new Rect(Left, Top, SafeSize(Width, EffectiveMinSize().W), SafeSize(Height, EffectiveMinSize().H));
         FreezeRedraw(true);
         SetFullscreenOverlays(false);
         SetChromeContainersVisible(true);
@@ -2005,7 +2004,7 @@ public partial class MainWindow : Window
         UpdateWindowMinSize();
         Left = _prevBounds.Left; Top = _prevBounds.Top;
         Width = SafeSize(_prevBounds.Width, EffectiveMinSize().W);
-        Height = SafeSize(_prevBounds.Height, MinWindowHeight);
+        Height = SafeSize(_prevBounds.Height, EffectiveMinSize().H);
         WindowState = _prevState;
         EnsureTaskbarPresence();
         UpdateLayout(); // 冻结期间完成最终布局（含顶栏/底栏恢复），解冻不留透明条
@@ -2179,6 +2178,7 @@ public partial class MainWindow : Window
         if (DateTime.Now < _suppressFitUntil) return true; // 已切换边框：锁死，不再适配牵动视频
         double aspect = VideoAspect(); // 实际宽高比通用计算，不写死任何比例
         if (aspect <= 0 || _host.ActualWidth <= 0 || _host.ActualHeight <= 0) return false;
+        _aspectCache = aspect; // 先定横/竖屏，适配尺寸按对应最小规矩钳制
         double chromeW = Math.Max(0, ActualWidth - _host.ActualWidth);
         double chromeH = Math.Max(0, ActualHeight - _host.ActualHeight);
         var work = SystemParameters.WorkArea;
@@ -2191,7 +2191,7 @@ public partial class MainWindow : Window
         if (videoW > maxVideoW) { videoW = maxVideoW; videoH = videoW / aspect; }
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
         double newW = SafeSize(videoW + chromeW, EffectiveMinSize().W);
-        double newH = SafeSize(videoH + chromeH, MinWindowHeight);
+        double newH = SafeSize(videoH + chromeH, EffectiveMinSize().H);
         UpdateWindowMinSize();
         if (Math.Abs(newW - ActualWidth) < 1 && Math.Abs(newH - ActualHeight) < 1)
         { LockVideoRect(); return true; }
