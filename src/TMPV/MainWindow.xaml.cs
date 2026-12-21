@@ -2153,7 +2153,6 @@ public partial class MainWindow : Window
         double outBitrate = _mpv.GetDouble("video-bitrate"); // 实时值，数字原地变
         string Mbps(double b) => b > 0 ? $"{b / 1_000_000:0.0} Mbps" : "—";
         return string.Join("\n",
-            L.T("文件"),
             $"{L.T("文件")}  {path}",
             $"{L.T("大小")}  {(fi != null ? $"{fi.Length / 1024.0 / 1024:0.0} MB" : "—")}    {L.T("容器")}  {ContainerName(path)}",
             $"{L.T("时长")}  {FormatTime(_mpv.GetDouble("duration"))}    {L.T("文件修改时间")}  {(fi != null ? fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm") : "—")}",
@@ -2240,6 +2239,8 @@ public partial class MainWindow : Window
             if (f.Group != lastGroup)
             {
                 lastGroup = f.Group;
+                // 「文件」组第一行字段名也是「文件」，不再重复显示分组标题
+                if (f.Group is "文件" or "File") continue;
                 AddRow();
                 var head = new TextBlock { Text = L.T(f.Group), FontWeight = FontWeights.Bold,
                     Margin = new Thickness(0, row == 0 ? 0 : 14, 0, 6) };
