@@ -25,43 +25,184 @@ public sealed class PlaylistItem
     public override string ToString() => $"{Name}    {DurationText}";
 }
 
-/// <summary>承载 libmpv 渲染的原生子窗口，并把鼠标消息转给主窗口。</summary>
+/// <summary>
+/// 承载 libmpv 渲染的原生子窗口。
+/// 关键：宿主必须先真实创建并可见，mpv 才能拿到非零 wid 把画面嵌进来；
+/// mpv 的子窗口会盖住宿主，鼠标/键盘消息先到 mpv 子窗口，所以必须子类化
+/// mpv 子窗口把消息转发出来，否则单击/双击/右键/滚轮/侧键/Tab 全失效。
+/// 空状态/加载/错误用 GDI 直接画在宿主上（WPF 内容会被原生子窗盖住，airspace）。
+/// </summary>
 public sealed class MpvHost : HwndHost
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName,
         int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
-    [DllImport("user32.dll")]
-    private static extern bool DestroyWindow(IntPtr hwnd);
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateSolidBrush(int color);
-    [DllImport("user32.dll")]
-    private static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc cb, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RectNative rect);
+    [DllImport("user32.dll")] private static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
+    [DllImport("user32.dll")] private static extern IntPtr BeginPaint(IntPtr hwnd, out PaintStruct ps);
+    [DllImport("user32.dll")] private static extern bool EndPaint(IntPtr hwnd, ref PaintStruct ps);
+    [DllImport("user32.dll")] private static extern int FillRect(IntPtr hdc, ref RectNative rect, IntPtr brush);
+    [DllImport("user32.dll")] private static extern int FrameRect(IntPtr hdc, ref RectNative rect, IntPtr brush);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int DrawTextW(IntPtr hdc, string text, int count, ref RectNative rect, uint format);
+    [DllImport("user32.dll")] private static extern int SetTextColor(IntPtr hdc, int color);
+    [DllImport("user32.dll")] private static extern int SetBkMode(IntPtr hdc, int mode);
+    [DllImport("user32.dll")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr newLong);
+    [DllImport("user32.dll")] private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFontW(int height, int width, int escapement, int orientation,
+        int weight, uint italic, uint underline, uint strikeOut, uint charSet, uint outPrecision,
+        uint clipPrecision, uint quality, uint pitchAndFamily, string face);
+
+    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr param);
+    private delegate IntPtr SubclassProcDelegate(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectNative { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PaintStruct
+    {
+        public IntPtr Hdc; public int Erase; public RectNative Paint;
+        public int Restore; public int IncUpdate;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Reserved;
+    }
 
     public event Action<int, IntPtr, IntPtr>? MouseMessage;
+    public event Action<int, IntPtr, IntPtr>? KeyMessage;
+
     private IntPtr _hwnd;
+    private IntPtr _mpvChild;
+    private IntPtr _origProc;
+    private SubclassProcDelegate? _subProc; // 必须保活，否则回调被回收崩溃
+
+    public bool ShowEmpty { get; private set; } = true;
+    private string _emptyTitle = "暂无播放内容";
+    private string _emptySub = "将视频文件或文件夹拖入窗口，或点击下方按钮添加";
+    private int _bg = 0x000000, _text = 0xEAE8E8, _muted = 0xA19B9A, _accent = 0xF6823B;
+
+    private static int ColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
+    public void SetColors(Color bg, Color text, Color muted, Color accent)
+    {
+        _bg = ColorRef(bg); _text = ColorRef(text); _muted = ColorRef(muted); _accent = ColorRef(accent);
+        if (_hwnd != IntPtr.Zero && ShowEmpty) InvalidateRect(_hwnd, IntPtr.Zero, true);
+    }
+
+    public void SetEmpty(string title, string sub)
+    {
+        _emptyTitle = title; _emptySub = sub; ShowEmpty = true;
+        HideMpvChild();
+        if (_hwnd != IntPtr.Zero) InvalidateRect(_hwnd, IntPtr.Zero, true);
+    }
+
+    public void HideEmpty()
+    {
+        ShowEmpty = false;
+        AttachToMpvChild();
+        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5); // SW_SHOW
+        if (_hwnd != IntPtr.Zero) InvalidateRect(_hwnd, IntPtr.Zero, true);
+    }
+
+    private void HideMpvChild()
+    {
+        if (_mpvChild == IntPtr.Zero) AttachToMpvChild();
+        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0); // SW_HIDE，露出 GDI 空状态
+    }
+
+    /// <summary>找到 mpv 创建的子窗口并子类化，转发鼠标/键盘消息。</summary>
+    public void AttachToMpvChild()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(_hwnd, (child, _) => { found = child; return false; }, IntPtr.Zero);
+        if (found == IntPtr.Zero || found == _mpvChild) return;
+        _mpvChild = found;
+        _subProc = SubclassProc;
+        _origProc = SetWindowLongPtr(_mpvChild, -4, Marshal.GetFunctionPointerForDelegate(_subProc));
+        if (ShowEmpty) ShowWindow(_mpvChild, 0);
+    }
+
+    private static bool IsMouseMsg(int msg) =>
+        msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020A or 0x020B or 0x0200;
+    private static bool IsKeyMsg(int msg) => msg is 0x0100 or 0x0101 or 0x0104 or 0x0105;
+
+    private IntPtr SubclassProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == 0x0021) return new IntPtr(3); // WM_MOUSEACTIVATE -> MA_NOACTIVATE：不抢键盘焦点
+        if (IsMouseMsg(msg)) MouseMessage?.Invoke(msg, wParam, lParam);
+        if (IsKeyMsg(msg)) { KeyMessage?.Invoke(msg, wParam, lParam); return IntPtr.Zero; }
+        return CallWindowProc(_origProc, hwnd, msg, wParam, lParam);
+    }
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
     {
         const int WS_CHILD = 0x40000000, WS_VISIBLE = 0x10000000, WS_CLIPSIBLINGS = 0x04000000;
         _hwnd = CreateWindowEx(0, "STATIC", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
             0, 0, 100, 100, hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        // STATIC 默认白底：无画面/黑边处会白屏，必须改成纯黑底
-        SetClassLongPtr(_hwnd, -10, CreateSolidBrush(0x000000)); // GCLP_HBRBACKGROUND
-        InvalidateRect(_hwnd, IntPtr.Zero, true);
         return new HandleRef(this, _hwnd);
     }
 
-    protected override void DestroyWindowCore(HandleRef hwnd) => DestroyWindow(hwnd.Handle);
+    protected override void DestroyWindowCore(HandleRef hwnd)
+    {
+        if (_mpvChild != IntPtr.Zero && _origProc != IntPtr.Zero)
+            SetWindowLongPtr(_mpvChild, -4, _origProc);
+        DestroyWindow(hwnd.Handle);
+    }
+
+    private RectNative ButtonRect(int w, int h) =>
+        new() { Left = w / 2 - 55, Top = h / 2 + 34, Right = w / 2 + 55, Bottom = h / 2 + 70 };
+
+    public bool IsInAddButton(int x, int y)
+    {
+        if (_hwnd == IntPtr.Zero || !GetClientRect(_hwnd, out var rc)) return false;
+        var b = ButtonRect(rc.Right, rc.Bottom);
+        return x >= b.Left && x <= b.Right && y >= b.Top && y <= b.Bottom;
+    }
+
+    private void PaintEmpty(IntPtr hwnd)
+    {
+        IntPtr hdc = BeginPaint(hwnd, out var ps);
+        GetClientRect(hwnd, out var rc);
+        int w = rc.Right, h = rc.Bottom;
+        IntPtr bgBrush = CreateSolidBrush(_bg);
+        FillRect(hdc, ref rc, bgBrush);
+        DeleteObject(bgBrush);
+        SetBkMode(hdc, 1); // TRANSPARENT
+        const uint DT_CENTER = 0x1, DT_VCENTER = 0x4, DT_SINGLELINE = 0x20, DT_WORDBREAK = 0x10;
+        IntPtr titleFont = CreateFontW(-23, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+        IntPtr old = SelectObject(hdc, titleFont);
+        SetTextColor(hdc, _text);
+        var titleRect = new RectNative { Left = 20, Top = h / 2 - 58, Right = w - 20, Bottom = h / 2 - 24 };
+        DrawTextW(hdc, _emptyTitle, -1, ref titleRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        IntPtr subFont = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+        SelectObject(hdc, subFont);
+        SetTextColor(hdc, _muted);
+        var subRect = new RectNative { Left = 40, Top = h / 2 - 18, Right = w - 40, Bottom = h / 2 + 28 };
+        DrawTextW(hdc, _emptySub, -1, ref subRect, DT_CENTER | DT_WORDBREAK);
+        var btn = ButtonRect(w, h);
+        IntPtr accentBrush = CreateSolidBrush(_accent);
+        FrameRect(hdc, ref btn, accentBrush);
+        DeleteObject(accentBrush);
+        SetTextColor(hdc, _text);
+        DrawTextW(hdc, "添加文件", -1, ref btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(hdc, old);
+        DeleteObject(titleFont);
+        DeleteObject(subFont);
+        EndPaint(hwnd, ref ps);
+    }
 
     protected override IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == 0x0014) { handled = true; return new IntPtr(1); } // WM_ERASEBKGND：不擦成白色
-        // WM_LBUTTONDOWN/UP/DBLCLK, WM_RBUTTONDOWN/UP, WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_MOUSEMOVE
-        if (msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020A or 0x020B or 0x0200)
-            MouseMessage?.Invoke(msg, wParam, lParam);
+        if (msg == 0x000F && ShowEmpty) { PaintEmpty(hwnd); handled = true; return IntPtr.Zero; } // WM_PAINT
+        if (msg == 0x0014) { handled = true; return new IntPtr(1); } // WM_ERASEBKGND
+        if (msg == 0x0005 && ShowEmpty) InvalidateRect(hwnd, IntPtr.Zero, true); // WM_SIZE 重画空状态
+        if (IsMouseMsg(msg)) MouseMessage?.Invoke(msg, wParam, lParam);
+        if (IsKeyMsg(msg)) KeyMessage?.Invoke(msg, wParam, lParam);
         return base.WndProc(hwnd, msg, wParam, lParam, ref handled);
     }
 }
@@ -146,12 +287,15 @@ public partial class MainWindow : Window
                 PlaylistBox.SelectedIndex != _currentIndex)
                 PlayIndex(PlaylistBox.SelectedIndex);
         };
+        Icon = IconHelper.Create();
         VideoHostSlot.Content = _host;
         _host.MouseMessage += OnVideoMouse;
+        _host.KeyMessage += OnVideoKey;
         _host.AllowDrop = true; // 拖到视频画面上也能打开（原生子窗不转发 WPF Drop）
         _host.Drop += OnDrop;
         _host.DragOver += OnDragOver;
         Loaded += OnLoaded;
+        BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏时鼠标在底部栏上保持显示
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
         {
@@ -167,13 +311,13 @@ public partial class MainWindow : Window
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         _timer.Tick += (_, _) => RefreshUi();
         _mpv.FileLoaded += _ => Dispatcher.Invoke(OnFileLoaded);
-        _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { _loadingPath = null; _loadTimer?.Stop(); VideoHostSlot.Visibility = Visibility.Collapsed; ShowState("无法播放此文件", msg); });
+        _mpv.PlaybackError += msg => Dispatcher.Invoke(() => { _loadingPath = null; _loadTimer?.Stop(); ShowState("无法播放此文件", msg); });
         _mpv.EndOfFile += () => Dispatcher.Invoke(OnEndOfFile);
         ApplyTheme();
         UpdatePlayModeIcon();
         UpdateTooltips();
         BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
-        TxtVolume.Text = ((int)_s.Volume).ToString();
+        TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 100)).ToString();
         if (_s.WindowPosition == "恢复上次位置" &&
             !double.IsNaN(_s.LastWindowLeft) && IsOnScreen(_s.LastWindowLeft, _s.LastWindowTop))
         {
@@ -221,9 +365,22 @@ public partial class MainWindow : Window
         UpdatePlayModeIcon();
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private int _initAttempts;
+    private void OnLoaded(object sender, RoutedEventArgs e) => InitMpv();
+
+    private void InitMpv()
     {
-        // 句柄就绪后才初始化 libmpv 并绑定 wid
+        // 宿主句柄必须真实存在且非零才初始化：wid=0 会导致只有声音、画面不进窗口
+        if (_host.Handle == IntPtr.Zero)
+        {
+            if (++_initAttempts > 50)
+            {
+                ShowState("MPV 内核加载失败", "视频窗口句柄一直未就绪（wid=0）。");
+                return;
+            }
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, InitMpv);
+            return;
+        }
         _mpv.Initialize(_host.Handle);
         _mpvReady = _mpv.IsAvailable;
         if (!_mpvReady)
@@ -231,8 +388,12 @@ public partial class MainWindow : Window
             ShowState("MPV 内核加载失败", _mpv.InitError ?? "未知错误");
             return;
         }
-        _mpv.SetDouble("volume", _s.RememberVolumeSpeed ? _s.Volume : 64);
-        TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 64)).ToString();
+        _host.AttachToMpvChild(); // 子类化 mpv 子窗口转发鼠标/键盘
+        var attachTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        attachTimer.Tick += (_, _) => { attachTimer.Stop(); _host.AttachToMpvChild(); };
+        attachTimer.Start();
+        _mpv.SetDouble("volume", _s.RememberVolumeSpeed ? _s.Volume : 100);
+        TxtVolume.Text = ((int)(_s.RememberVolumeSpeed ? _s.Volume : 100)).ToString();
         _mpv.SetDouble("speed", _s.RegularSpeed);
         _mpv.SetString("audio-device", _s.AudioDevice);
         if (!_s.SameNameSubtitle) _mpv.SetString("sub-auto", "no");
@@ -328,7 +489,6 @@ public partial class MainWindow : Window
         _suppressPlaylistSelection = false;
         var item = _playlist[index];
         TxtTitle.Text = item.Path;
-        VideoHostSlot.Visibility = Visibility.Collapsed;
         ShowState("正在加载…", item.Name);
         _rotate = 0; _abA = _abB = null;
         _thumbCache.Clear(); _thumbFile = null; _thumbRequestId++; ThumbPopup.IsOpen = false;
@@ -353,7 +513,6 @@ public partial class MainWindow : Window
             _loadTimer?.Stop();
             if (_loadingPath == null) return;
             _loadingPath = null;
-            VideoHostSlot.Visibility = Visibility.Collapsed;
             ShowState("加载超时，无法播放此文件", item.Name + "（文件可能损坏或编码不受支持）");
         };
         _loadTimer.Start();
@@ -374,8 +533,9 @@ public partial class MainWindow : Window
     private void OnFileLoaded()
     {
         _loadingPath = null; _loadTimer?.Stop();
-        EmptyPanel.Visibility = Visibility.Collapsed;
-        VideoHostSlot.Visibility = Visibility.Visible;
+        _host.HideEmpty();       // 显示 mpv 子窗口画面
+        _host.AttachToMpvChild(); // 子窗口可能重建，重新子类化转发消息
+        Keyboard.Focus(this);
         double dur = _mpv.GetDouble("duration");
         if (_currentIndex >= 0 && dur > 0)
         {
@@ -405,12 +565,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowState(string title, string sub)
-    {
-        TxtEmptyTitle.Text = title;
-        TxtEmptySub.Text = sub;
-        EmptyPanel.Visibility = Visibility.Visible;
-    }
+    private void ShowState(string title, string sub) => _host.SetEmpty(title, sub);
 
     private void SaveResume()
     {
@@ -839,21 +994,27 @@ public partial class MainWindow : Window
     {
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
-        res["BgBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Colors.White);
-        res["PanelBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Color.FromRgb(0xF3, 0xF4, 0xF6));
-        res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x11, 0x18, 0x27));
-        res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6B, 0x72, 0x80));
-        res["BorderBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xE5, 0xE7, 0xEB));
-        res["PanelBrush2"] = new SolidColorBrush(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Colors.White);
-        res["HoverBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE5, 0xE7, 0xEB));
+        // 白色主题：暖灰白不纯白（护眼），视频区比外框再暗一点；黑色主题全黑白字
+        res["BgBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xED, 0xE8, 0xDA));
+        res["PanelBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Color.FromRgb(0xF4, 0xF0, 0xE4));
+        res["VideoBgBrush"] = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xE3, 0xDC, 0xCB));
+        res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1F, 0x1B, 0x12));
+        res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x67, 0x5A));
+        res["BorderBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xCF, 0xC6, 0xAE));
+        res["PanelBrush2"] = new SolidColorBrush(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xE9, 0xE3, 0xD3));
+        res["HoverBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xDD, 0xD5, 0xBF));
         ThemeIcon.Data = Geometry.Parse(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
         try { res["AccentBrush"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
         catch { /* 颜色无效时保留默认蓝 */ }
+        _host.SetColors(((SolidColorBrush)res["VideoBgBrush"]).Color,
+            ((SolidColorBrush)res["TextBrush"]).Color,
+            ((SolidColorBrush)res["MutedBrush"]).Color,
+            ((SolidColorBrush)res["AccentBrush"]).Color);
         bool rounded = _s.UiStyle != "Win10方角";
         res["CornerRadius"] = new CornerRadius(rounded ? 7 : 0);
-        res["TrackRadius"] = new CornerRadius(rounded ? 2 : 0);
+        res["TrackRadius"] = new CornerRadius(rounded ? 4 : 0);
         res["ToggleRadius"] = new CornerRadius(rounded ? 11 : 0);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.CornerRadius = new CornerRadius(rounded ? 8 : 0);
@@ -913,7 +1074,8 @@ public partial class MainWindow : Window
 
     private void ShowAbout() => Dialogs.Show(this, "关于 TMPV",
         "TMPV · 版本 1.0 · 基于 MPV 的定制播放器\n" +
-        "实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
+        "实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500\n" +
+        "基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。");
 
     // ---------- 播放列表 ----------
     private void OnAddFiles(object sender, RoutedEventArgs e)
@@ -940,7 +1102,6 @@ public partial class MainWindow : Window
         TxtCurrent.Text = "00:00"; BtnDuration.Content = "00:00";
         Progress.Value = 0;
         _mpv.Command("stop");
-        VideoHostSlot.Visibility = Visibility.Collapsed;
         ShowState("暂无播放内容", "将视频文件或文件夹拖入窗口，或点击下方按钮添加");
     }
 
@@ -970,7 +1131,6 @@ public partial class MainWindow : Window
                 {
                     _currentIndex = -1;
                     _mpv.Command("stop");
-                    VideoHostSlot.Visibility = Visibility.Collapsed;
                     ShowState("暂无播放内容", "将视频文件或文件夹拖入窗口，或点击下方按钮添加");
                 }
                 else if (index < _currentIndex) _currentIndex--;
@@ -1032,7 +1192,10 @@ public partial class MainWindow : Window
         TopBar.Visibility = Visibility.Collapsed;
         PlaylistPanel.Visibility = Visibility.Collapsed;
         PlaylistColumn.Width = new GridLength(0);
-        if (borderless) BottomBar.Visibility = Visibility.Collapsed;
+        // 全屏/无边框都隐藏底部工具栏和进度条，只显示视频；
+        // 全屏时鼠标移到最底部临时显示，移开自动隐藏
+        BottomBar.Visibility = Visibility.Collapsed;
+        _fsBarTimer?.Stop();
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
@@ -1043,8 +1206,25 @@ public partial class MainWindow : Window
         Activate();
     }
 
+    private DispatcherTimer? _fsBarTimer;
+    private void ShowFullscreenBar()
+    {
+        if (!_fullscreen) return;
+        BottomBar.Visibility = Visibility.Visible;
+        _fsBarTimer?.Stop();
+        _fsBarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _fsBarTimer.Tick += (_, _) =>
+        {
+            _fsBarTimer.Stop();
+            if (_fullscreen && !BottomBar.IsMouseOver)
+                BottomBar.Visibility = Visibility.Collapsed;
+        };
+        _fsBarTimer.Start();
+    }
+
     private void ExitFullScreenCore()
     {
+        _fsBarTimer?.Stop();
         TopBar.Visibility = Visibility.Visible;
         BottomBar.Visibility = Visibility.Visible;
         ApplyPlaylistVisibility();
@@ -1203,7 +1383,7 @@ public partial class MainWindow : Window
     {
         var win = new Window
         {
-            Title = "媒体详情", Width = 680, Height = 540, Owner = this,
+            Title = "媒体详情", Width = 680, Height = 540, Owner = this, Icon = IconHelper.Create(),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
         };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
@@ -1375,12 +1555,16 @@ public partial class MainWindow : Window
     private bool _dragging;
     private double _panStartX, _panStartY;
 
+    private DateTime _lastLeftUpAt = DateTime.MinValue;
+    private Point _lastLeftUpPos;
     private void OnVideoMouse(int msg, IntPtr wParam, IntPtr lParam)
     {
         Dispatcher.Invoke(() =>
         {
             int x = (short)(lParam.ToInt64() & 0xFFFF);
             int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
+            if (msg == 0x0200 && _fullscreen && y > _host.ActualHeight - 110)
+                ShowFullscreenBar(); // 全屏鼠标移到最底部唤出工具栏/进度条
             switch (msg)
             {
                 case 0x0201: // 左键按下：开始拖动判定
@@ -1402,10 +1586,27 @@ public partial class MainWindow : Window
                     }
                     break;
                 case 0x0202: // 左键松开：单击判定（等双击窗口）
+                    Keyboard.Focus(this); // 键盘焦点回主窗口，Tab/快捷键才生效
+                    if (_host.ShowEmpty)
+                    {
+                        if (_host.IsInAddButton(x, y)) OnAddFiles(this, new RoutedEventArgs());
+                        break;
+                    }
                     if (_suppressNextClickUp) { _suppressNextClickUp = false; break; }
                     if (_dragging) { _dragging = false; break; }
+                    // mpv 子窗口未必有双击消息，手动判定：320ms 内同位置第二次松开 = 双击
+                    if ((DateTime.Now - _lastLeftUpAt).TotalMilliseconds < 320 &&
+                        Math.Abs(x - _lastLeftUpPos.X) < 8 && Math.Abs(y - _lastLeftUpPos.Y) < 8)
+                    {
+                        _lastLeftUpAt = DateTime.MinValue;
+                        _clickTimer?.Stop();
+                        DoMouseAction(_s.MouseLeftDouble);
+                        break;
+                    }
+                    _lastLeftUpAt = DateTime.Now;
+                    _lastLeftUpPos = new Point(x, y);
                     _clickTimer?.Stop();
-                    _clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+                    _clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
                     _clickTimer.Tick += (_, _) =>
                     {
                         _clickTimer.Stop();
@@ -1506,29 +1707,49 @@ public partial class MainWindow : Window
         return null;
     }
 
+    // 视频区原生窗口转发的键盘消息（焦点在 mpv 子窗口时 WPF 收不到，必须走这里）
+    private void OnVideoKey(int msg, IntPtr wParam, IntPtr lParam)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            var key = KeyInterop.KeyFromVirtualKey((int)wParam);
+            var mods = ModifierKeys.None;
+            if (Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl)) mods |= ModifierKeys.Control;
+            if (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift)) mods |= ModifierKeys.Shift;
+            if (Keyboard.IsKeyDown(Key.LeftAlt) || Keyboard.IsKeyDown(Key.RightAlt)) mods |= ModifierKeys.Alt;
+            bool repeat = (lParam.ToInt64() & 0x40000000) != 0;
+            if (msg is 0x0100 or 0x0104) HandleKeyDown(key, mods, repeat);
+            else HandleKeyUp(key, mods);
+        });
+    }
+
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (Keyboard.FocusedElement is TextBox) return; // 输入框里正常打字
-        if (e.Key == Key.Escape)
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (HandleKeyDown(key, Keyboard.Modifiers, e.IsRepeat)) e.Handled = true;
+    }
+
+    private bool HandleKeyDown(Key key, ModifierKeys mods, bool isRepeat)
+    {
+        if (key == Key.Escape)
         {
             if (_borderless) ExitBorderless();
             else if (_fullscreen) ToggleFullscreen();
-            return;
+            return true;
         }
         if (_s.MediaKeys)
         {
-            if (e.Key == Key.MediaPlayPause) { TogglePause(); e.Handled = true; return; }
-            if (e.Key == Key.MediaNextTrack) { PlayIndex(_currentIndex + 1); e.Handled = true; return; }
-            if (e.Key == Key.MediaPreviousTrack) { PlayIndex(_currentIndex - 1); e.Handled = true; return; }
+            if (key == Key.MediaPlayPause) { TogglePause(); return true; }
+            if (key == Key.MediaNextTrack) { PlayIndex(_currentIndex + 1); return true; }
+            if (key == Key.MediaPreviousTrack) { PlayIndex(_currentIndex - 1); return true; }
         }
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        string? action = ActionFor(key, Keyboard.Modifiers);
-        if (action == null) return;
-        e.Handled = true;
+        string? action = ActionFor(key, mods);
+        if (action == null) return false;
         switch (action)
         {
             case "前进/长按倍速":
-                if (!_forwardDown && !e.IsRepeat)
+                if (!_forwardDown && !isRepeat)
                 {
                     _forwardDown = true;
                     _forwardDownAt = DateTime.Now;
@@ -1555,20 +1776,24 @@ public partial class MainWindow : Window
             case "音量增大": SetVolume(_mpv.GetDouble("volume") + 5); break;
             case "音量减小": SetVolume(_mpv.GetDouble("volume") - 5); break;
             default:
-                if (!e.IsRepeat) RunAction(action);
+                if (!isRepeat) RunAction(action);
                 break;
         }
+        return true;
     }
 
     private void OnPreviewKeyUp(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (ActionFor(key, Keyboard.Modifiers) != null ||
-            ActionFor(key, ModifierKeys.None) != null)
-            e.Handled = true; // 防空格等快捷键同时触发已聚焦按钮
-        if (ActionFor(key, Keyboard.Modifiers) != "前进/长按倍速" &&
-            ActionFor(key, ModifierKeys.None) != "前进/长按倍速") return;
-        if (!_forwardDown) return;
+        if (HandleKeyUp(key, Keyboard.Modifiers)) e.Handled = true;
+    }
+
+    private bool HandleKeyUp(Key key, ModifierKeys mods)
+    {
+        bool handled = ActionFor(key, mods) != null || ActionFor(key, ModifierKeys.None) != null;
+        if (ActionFor(key, mods) != "前进/长按倍速" &&
+            ActionFor(key, ModifierKeys.None) != "前进/长按倍速") return handled;
+        if (!_forwardDown) return handled;
         _forwardDown = false;
         _longTimer?.Stop();
         if (_longSpeedActive)
@@ -1582,6 +1807,7 @@ public partial class MainWindow : Window
             _mpv.SeekRelative(5); // 短按松开时前进 5 秒
             Prompt("前进 5 秒");
         }
+        return true;
     }
 
     private void RunAction(string action)
