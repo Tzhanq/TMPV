@@ -104,6 +104,29 @@ public partial class MainWindow : Window
     private double _lastVolumeUi = -1;      // 音量图标只在变化时重设，两处同帧同步
     private double _playlistWidthBeforeHide = double.NaN; // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
     private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
+    // 统一最小窗口（横竖屏一套）：任何 Width/Height 计算先钳制正数，
+    // 窗口绝不被算成负宽/极窄（Width=-4 报错、任务栏消失、关不掉的根源）
+    private const double MinWindowWidth = 480, MinWindowHeight = 300;
+    private static double SafeSize(double value, double min) =>
+        double.IsFinite(value) ? Math.Max(min, value) : min;
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtrMain(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")] private static extern IntPtr SetWindowLongPtrMain(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowPos")] private static extern bool SetWindowPosMain(IntPtr hwnd, IntPtr after,
+        int x, int y, int cx, int cy, uint flags);
+    // 任务栏常驻：主窗永远 ShowInTaskbar + WS_EX_APPWINDOW、去掉 TOOLWINDOW，
+    // 任务栏里永远找得到、点得开、关得掉
+    private void EnsureTaskbarPresence()
+    {
+        ShowInTaskbar = true;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        const int GWL_EXSTYLE = -20;
+        const long WS_EX_TOOLWINDOW = 0x00000080, WS_EX_APPWINDOW = 0x00040000;
+        long ex = GetWindowLongPtrMain(hwnd, GWL_EXSTYLE).ToInt64();
+        SetWindowLongPtrMain(hwnd, GWL_EXSTYLE,
+            new IntPtr((ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW));
+        SetWindowPosMain(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020);
+    }
     [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
     // 双击判定收紧：不超过系统设置且上限 250ms，位移 4px，避免两次单击误触发
     private static int DoubleClickMs => (int)Math.Clamp(GetDoubleClickTime(), 200, 250);
@@ -148,6 +171,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Icon = ThemeHelper.AppIcon; // 任务栏/Alt-Tab 定版图标（无标题栏不显示图标）
+        ShowInTaskbar = true; MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
         PlaylistBox.ItemsSource = _playlist;
         PlaylistBox.SelectionChanged += (_, _) =>
         {
@@ -163,11 +187,15 @@ public partial class MainWindow : Window
         _host.DragOver += OnDragOver;
         Loaded += OnLoaded;
         SourceInitialized += (_, _) =>
+        {
+            EnsureTaskbarPresence();
             System.Windows.Interop.HwndSource.FromHwnd(
                 new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(MaximizeHook);
+        };
         BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏鼠标在底栏上保持显示
         BottomBar.MouseLeave += (_, _) => HideFullscreenBar(); // 鼠标拿走立马消失，不延迟等待
-        PlaylistPanel.MouseLeave += (_, _) => { if (_fullscreen) PlaylistPanel.Visibility = Visibility.Collapsed; };
+        PlaylistPanel.MouseMove += (_, _) => { if (_fullscreen) ShowFullscreenPlaylist(); };
+        PlaylistPanel.MouseLeave += (_, _) => HideFullscreenPlaylist();
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
         {
@@ -1013,24 +1041,32 @@ public partial class MainWindow : Window
     private void UpdateFullscreenEdges(double mx, double my)
     {
         if (!_fullscreen || ActualWidth <= 0 || ActualHeight <= 0) return;
-        bool inPlaylist = PlaylistPanel.Visibility == Visibility.Visible && mx >= ActualWidth - 230;
-        bool inBar = BottomBar.Visibility == Visibility.Visible &&
-                     my >= ActualHeight - Math.Max(24, BottomBar.ActualHeight);
-        if (mx >= ActualWidth - 24 || inPlaylist)
-        {
-            PlaylistPanel.Visibility = Visibility.Visible;
-            if (!inBar) HideFullscreenBar();
-        }
-        else if (my >= ActualHeight - 24 || inBar)
-        {
-            ShowFullscreenBar();
-            PlaylistPanel.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            HideFullscreenBar();
-            PlaylistPanel.Visibility = Visibility.Collapsed;
-        }
+        // 最右边 24px 唤出播放列表容器、最下面 24px 唤出进度条工具栏容器，
+        // 已唤出时鼠标在容器内保持，移走立马消失；仅全屏生效，两容器互不打架
+        bool playlistOpen = FullscreenPlaylistPopup.IsOpen;
+        bool barOpen = FullscreenBarPopup.IsOpen;
+        double barH = Math.Max(24, BottomBar.ActualHeight > 0
+            ? BottomBar.ActualHeight : BottomBar.DesiredSize.Height);
+        bool wantPlaylist = mx >= ActualWidth - 24 ||
+            (playlistOpen && mx >= ActualWidth - 230 && my < ActualHeight - (barOpen ? barH : 0));
+        bool wantBar = my >= ActualHeight - 24 ||
+            (barOpen && my >= ActualHeight - barH && mx < ActualWidth - (playlistOpen ? 230 : 0));
+        if (wantPlaylist) ShowFullscreenPlaylist(); else HideFullscreenPlaylist();
+        if (wantBar) ShowFullscreenBar(); else HideFullscreenBar();
+    }
+    private void ShowFullscreenPlaylist()
+    {
+        if (!_fullscreen) return;
+        PlaylistPanel.Visibility = Visibility.Visible;
+        PlaylistPanel.Width = 230;
+        PlaylistPanel.Height = SafeSize(ActualHeight, MinWindowHeight);
+        FullscreenPlaylistPopup.HorizontalOffset = Math.Max(0, ActualWidth - 230);
+        FullscreenPlaylistPopup.VerticalOffset = 0;
+        if (!FullscreenPlaylistPopup.IsOpen) FullscreenPlaylistPopup.IsOpen = true;
+    }
+    private void HideFullscreenPlaylist()
+    {
+        if (FullscreenPlaylistPopup.IsOpen) FullscreenPlaylistPopup.IsOpen = false;
     }
     private void OnProgressChanged(object sender, RoutedPropertyChangedEventArgs<double> e) { }
     // ---------- 顶栏 ----------
@@ -1063,7 +1099,7 @@ public partial class MainWindow : Window
     private void UpdateTopBarLayout()
     {
         if (TopBar.ActualWidth <= 0 || !_playlistVisible) return; // 列表隐藏时文件信息隐藏、图标移左，不走换行判定
-        double rightW = 230; // 右图标块预留，关闭等图标永不被挤出
+        double rightW = 220; // 前3可移90 + 后4固定右上角130，关闭等图标永不被挤出
         double available = TopBar.ActualWidth - rightW - 24; // 左块左右边距
         TxtTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         TxtResolution.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -1206,7 +1242,7 @@ public partial class MainWindow : Window
             _mpv.SetString("sub-auto", _s.SameNameSubtitle ? "exact" : "no");
             _mpv.SetString("audio-device", _s.AudioDevice);
         }
-        if (!_s.FitWindowToVideo) { MinWidth = 480; MinHeight = 300; } // 横竖屏统一最小尺寸一套逻辑
+        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight; // 横竖屏统一最小尺寸一套逻辑
         FitWindowToVideo();
     }
 
@@ -1225,18 +1261,18 @@ public partial class MainWindow : Window
         {
             if (!show)
             {
-                _playlistWidthBeforeHide = Width;
+                _playlistWidthBeforeHide = SafeSize(Width, MinWindowWidth);
                 double videoW = VideoColumn.ActualWidth > 0 ? VideoColumn.ActualWidth : Width - 231;
-                MinWidth = Math.Min(480, videoW); // 统一最小宽不许顶住收缩（极窄 bug 根源）
-                Width = videoW;
+                MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
+                Width = SafeSize(videoW, MinWindowWidth); // 绝不算成负宽/极窄
             }
             else
             {
                 double target = double.IsNaN(_playlistWidthBeforeHide)
                     ? Width + 231 : _playlistWidthBeforeHide;
                 _playlistWidthBeforeHide = double.NaN;
-                MinWidth = Math.Min(480, target);
-                Width = target;
+                MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
+                Width = SafeSize(target, MinWindowWidth);
             }
         }
         _playlistVisible = show;
@@ -1268,8 +1304,8 @@ public partial class MainWindow : Window
             Grid.SetColumn(TopRightPanel, 2); Grid.SetRow(TopRightPanel, 0);
             Grid.SetRowSpan(TopRightPanel, 1);
             TopRightPanel.HorizontalAlignment = HorizontalAlignment.Right;
-            TopRightPanel.Margin = new Thickness(0, 0, 10, 0);
-            TopRightColumn.Width = new GridLength(230);
+            TopRightPanel.Margin = new Thickness(0);
+            TopRightColumn.Width = new GridLength(90);
             TopRow1.Height = new GridLength(32);
             UpdateTopBarLayout();
         }
@@ -1300,7 +1336,7 @@ public partial class MainWindow : Window
     private void OnBottomBarSizeChanged(object sender, SizeChangedEventArgs e)
     {
         _toolbarRightItems ??= ToolbarRight.Children.Cast<UIElement>().ToList();
-        double available = e.NewSize.Width - 24; // 底栏左右内边距
+        double available = Math.Max(0, e.NewSize.Width - 24); // 钳制正数：窄窗曾算出 -4 报错
         double total = 0;
         foreach (UIElement item in ToolbarLeft.Children.Cast<UIElement>()
                      .Concat(_toolbarWrapMode ? Enumerable.Empty<UIElement>() : _toolbarRightItems))
@@ -1309,7 +1345,7 @@ public partial class MainWindow : Window
             total += item.DesiredSize.Width;
         }
         bool wrap = total > available;
-        if (wrap) ToolbarLeft.Width = available; // 给 WrapPanel 定宽才会排满换行
+        if (wrap) ToolbarLeft.Width = Math.Max(0, available); // 给 WrapPanel 定宽才会排满换行，绝不负宽
         if (wrap == _toolbarWrapMode) return;
         _toolbarWrapMode = wrap;
         if (wrap)
@@ -1442,8 +1478,8 @@ public partial class MainWindow : Window
         double startH = _sizingStart.Bottom - _sizingStart.Top;
         // 横屏竖屏一套逻辑：统一最小 480×300（已小于则以当前为准），
         // 不按比例反推另一边最小值堵住缩小，任何比例都能缩小放大
-        double minW = Math.Min(480 * sx, startW);
-        double minH = Math.Min(300 * sy, startH);
+        double minW = MinWindowWidth * sx; // 绝对最小，逐步拖小也不能越过
+        double minH = MinWindowHeight * sy;
         // 工作区上限（物理像素）：放大不许超出，超出把拖动边收回保持比例
         double maxW = double.MaxValue, maxH = double.MaxValue;
         IntPtr monitor = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
@@ -1490,7 +1526,9 @@ public partial class MainWindow : Window
             }
         }
         else return false;
-        int iw = (int)Math.Round(w), ih = (int)Math.Round(h);
+        w = Math.Clamp(SafeSize(w, minW), minW, Math.Max(minW, maxW));
+        h = Math.Clamp(SafeSize(h, minH), minH, Math.Max(minH, maxH));
+        int iw = Math.Max(1, (int)Math.Round(w)), ih = Math.Max(1, (int)Math.Round(h));
         // 锚定未拖动的那条边：拖左锚右、拖上锚下、单边横拖锚顶、单边纵拖锚左，窗口不跳
         if (left) r.Left = r.Right - iw; else r.Right = r.Left + iw;
         if (top) r.Top = r.Bottom - ih; else r.Bottom = r.Top + ih;
@@ -1545,6 +1583,12 @@ public partial class MainWindow : Window
                 Y = info.Work.Bottom - info.Work.Top,
             };
             mmi.MaxTrackSize = mmi.MaxSize;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            mmi.MinTrackSize = new PointNative
+            {
+                X = (int)Math.Ceiling(MinWindowWidth * dpi.DpiScaleX),
+                Y = (int)Math.Ceiling(MinWindowHeight * dpi.DpiScaleY),
+            };
             Marshal.StructureToPtr(mmi, lParam, false);
             handled = true;
         }
@@ -1691,25 +1735,34 @@ public partial class MainWindow : Window
     {
         if (on)
         {
-            // 底栏覆盖在视频容器底部（同行跨两行），显隐不改变视频高度
-            Grid.SetRow(BottomBar, 0); Grid.SetRowSpan(BottomBar, 2);
-            BottomBar.VerticalAlignment = VerticalAlignment.Bottom;
-            Panel.SetZIndex(BottomBar, 20);
-            // 播放列表覆盖在画面右侧，显隐不改变视频宽度
-            Grid.SetColumn(PlaylistPanel, 0); Grid.SetColumnSpan(PlaylistPanel, 3);
-            PlaylistPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            // 底栏/播放列表移入 Popup 独立顶层：原生视频子窗空域限制下
+            // 普通覆盖层会被画面盖住；Popup 才能浮在全屏画面上弹出
+            if (BottomBar.Parent is Panel bp) bp.Children.Remove(BottomBar);
+            BottomBar.Width = SafeSize(ActualWidth, MinWindowWidth);
+            BottomBar.Visibility = Visibility.Visible;
+            FullscreenBarPopup.Child = BottomBar;
+            FullscreenBarPopup.IsOpen = false;
+            if (PlaylistPanel.Parent is Panel pp) pp.Children.Remove(PlaylistPanel);
             PlaylistPanel.Width = 230;
-            Panel.SetZIndex(PlaylistPanel, 20);
+            PlaylistPanel.Height = SafeSize(ActualHeight, MinWindowHeight);
+            PlaylistPanel.Visibility = Visibility.Visible;
+            FullscreenPlaylistPopup.Child = PlaylistPanel;
+            FullscreenPlaylistPopup.IsOpen = false;
         }
         else
         {
+            FullscreenBarPopup.IsOpen = false;
+            FullscreenPlaylistPopup.IsOpen = false;
+            FullscreenBarPopup.Child = null;
+            FullscreenPlaylistPopup.Child = null;
+            BottomBar.Width = double.NaN;
             Grid.SetRow(BottomBar, 1); Grid.SetRowSpan(BottomBar, 1);
             BottomBar.VerticalAlignment = VerticalAlignment.Stretch;
-            Panel.SetZIndex(BottomBar, 0);
+            if (BottomBar.Parent == null) VideoColumn.Children.Add(BottomBar);
+            PlaylistPanel.Width = double.NaN; PlaylistPanel.Height = double.NaN;
             Grid.SetColumn(PlaylistPanel, 2); Grid.SetColumnSpan(PlaylistPanel, 1);
             PlaylistPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
-            PlaylistPanel.Width = double.NaN;
-            Panel.SetZIndex(PlaylistPanel, 0);
+            if (PlaylistPanel.Parent == null) BodyGrid.Children.Add(PlaylistPanel);
         }
     }
 
@@ -1727,9 +1780,10 @@ public partial class MainWindow : Window
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
-        MinWidth = 0; MinHeight = 0;
+        MinWidth = 0; MinHeight = 0; // 仅沉浸期间放开，退出立即恢复统一最小
         WindowState = WindowState.Normal;
-        Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
+        Left = bounds.Left; Top = bounds.Top;
+        Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
         if (topmost) Topmost = true;
         FreezeRedraw(false);
         _host.SyncAndRedraw(); // 只同步一次子窗尺寸，不反复重绘
@@ -1740,12 +1794,18 @@ public partial class MainWindow : Window
     private void ShowFullscreenBar()
     {
         if (!_fullscreen) return;
-        BottomBar.Visibility = Visibility.Visible; // 移到下方立马弹出，无延迟无动画
+        BottomBar.Visibility = Visibility.Visible;
+        BottomBar.Width = SafeSize(ActualWidth, MinWindowWidth);
+        BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
+        double barH = Math.Max(24, BottomBar.DesiredSize.Height);
+        FullscreenBarPopup.HorizontalOffset = 0;
+        FullscreenBarPopup.VerticalOffset = Math.Max(0, ActualHeight - barH);
+        if (!FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = true; // 移到最下面立马弹出
     }
     private void HideFullscreenBar()
     {
         if (!_fullscreen || _barPopupOpen) return;
-        BottomBar.Visibility = Visibility.Collapsed; // 鼠标拿走立马消失，不等定时器
+        if (FullscreenBarPopup.IsOpen) FullscreenBarPopup.IsOpen = false; // 移走立马消失
     }
 
     // 沉浸模式统一出口（总）：全屏/无边框共用同一恢复逻辑
@@ -1758,9 +1818,12 @@ public partial class MainWindow : Window
         ResizeMode = ResizeMode.CanResize;
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(8); // 四边四角都可拖
+        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight;
         Left = _prevBounds.Left; Top = _prevBounds.Top;
-        Width = _prevBounds.Width; Height = _prevBounds.Height;
+        Width = SafeSize(_prevBounds.Width, MinWindowWidth);
+        Height = SafeSize(_prevBounds.Height, MinWindowHeight);
         WindowState = _prevState;
+        EnsureTaskbarPresence();
         FreezeRedraw(false);
         _host.SyncAndRedraw();
         if (fitAfter)
@@ -1894,9 +1957,9 @@ public partial class MainWindow : Window
         double videoH = videoW / aspect;
         if (videoW > maxVideoW) { videoW = maxVideoW; videoH = videoW / aspect; }
         if (videoH > maxVideoH) { videoH = maxVideoH; videoW = videoH * aspect; }
-        double newW = videoW + chromeW, newH = videoH + chromeH;
-        // 横竖屏统一最小 480×300 一套逻辑，不按列表/比例分套、不为最小尺寸反放大画面
-        MinWidth = Math.Min(480, newW); MinHeight = Math.Min(300, newH);
+        double newW = SafeSize(videoW + chromeW, MinWindowWidth);
+        double newH = SafeSize(videoH + chromeH, MinWindowHeight);
+        MinWidth = MinWindowWidth; MinHeight = MinWindowHeight; // 统一最小，绝不负宽/极窄
         if (Math.Abs(newW - Width) < 1 && Math.Abs(newH - Height) < 1) return;
         double cx = Left + Width / 2, cy = Top + Height / 2;
         double oldLeft = Left, oldTop = Top;
