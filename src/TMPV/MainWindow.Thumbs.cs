@@ -12,7 +12,10 @@ public partial class MainWindow
 {
     private void OnProgressHover(object sender, MouseEventArgs e)
     {
-        double dur = _mpv.GetDouble("duration");
+        // 流畅第一：拖动中绝不在 UI 线程读 mpv 属性、读磁盘、解码图片。
+        // 时长用缓存，图只用内存缓存；未命中保留上一张，松手后再生成。
+        double dur = _durationCache;
+        if (dur <= 0) dur = _durationCache = _mpv.GetDouble("duration");
         if (dur <= 0 || Progress.ActualWidth <= 0 || _currentIndex < 0) return;
         double x = e.GetPosition(Progress).X;
         double ratio = Math.Clamp(x / Progress.ActualWidth, 0, 1);
@@ -20,55 +23,68 @@ public partial class MainWindow
         string ab = _abA.HasValue && _abB.HasValue
             ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
         ThumbTime.Text = FormatTime(time) + ab;
-        // 鼠标尖 x 即缩略图中心点（四角对角线交点）所在的垂直线
         _thumbCenterX = Math.Clamp(x, 0, Progress.ActualWidth);
         if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
-        PositionThumbPreview();
-
         int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
         _thumbHoverBucket = bucket;
+        if (bucket == _thumbShownBucket)
+        {
+            PositionThumbPreview(); // 同一档只跟随鼠标尖，不重设图片不重测高
+            return;
+        }
         lock (_thumbLock)
         {
             if (_thumbCache.TryGetValue(bucket, out var cached))
             {
+                _thumbShownBucket = bucket;
                 ThumbImage.Source = cached.PixelWidth > 0 ? cached : null;
-                PositionThumbPreview(); // 图高可能变化，底边仍固定在进度条上方同一行
+                _thumbPreviewHeight = 0; // 图变了才重测高
+                PositionThumbPreview();
                 return;
             }
         }
-        // 磁盘缓存命中直接秒显；未命中优先插队生成（无防抖）
+        _thumbPriority = bucket;
+        if (_seeking)
+        {
+            PositionThumbPreview(); // 拖动中只跟随位置+时间，图保留上一张不卡
+            return;
+        }
         string file = _playlist[_currentIndex].Path;
         var disk = LoadThumbFromDisk(file, bucket);
         if (disk != null)
         {
             lock (_thumbLock) _thumbCache[bucket] = disk;
+            _thumbShownBucket = bucket;
             ThumbImage.Source = disk;
+            _thumbPreviewHeight = 0;
             PositionThumbPreview();
             return;
         }
-        _thumbPriority = bucket;
+        PositionThumbPreview();
         StartThumbPregeneration();
     }
 
     // 缩略图中心点与鼠标尖同一垂直线：预览框宽固定 170，图居中，
-    // 故框左 = 鼠标尖 x - 85，中心点正对鼠标尖；仅在进度条两端
-    // 为不出窗口而钳制。垂直固定：框底边恒在进度条上方 6px 同一行，
-    // 图高变化时按实测高度重算，底边不漂移。
+    // 故框左 = 鼠标尖 x - 85；高度只在换图时测一次，拖动跟随不反复 Measure。
     private void PositionThumbPreview()
     {
         if (!ThumbPopup.IsOpen || Progress.ActualWidth <= 0) return;
-        ThumbPreview.Measure(new Size(ThumbPreviewWidth, double.PositiveInfinity));
-        double height = ThumbPreview.DesiredSize.Height;
+        if (_thumbPreviewHeight <= 0)
+        {
+            ThumbPreview.Measure(new Size(ThumbPreviewWidth, double.PositiveInfinity));
+            _thumbPreviewHeight = ThumbPreview.DesiredSize.Height;
+        }
         double left = Math.Clamp(_thumbCenterX - ThumbPreviewWidth / 2, 0,
             Math.Max(0, Progress.ActualWidth - ThumbPreviewWidth));
         ThumbPopup.HorizontalOffset = left;
-        ThumbPopup.VerticalOffset = -height - 6;
+        ThumbPopup.VerticalOffset = -_thumbPreviewHeight - 6;
     }
 
     private void OnProgressLeave(object sender, MouseEventArgs e)
     {
         _thumbRequestId++;
         _thumbHoverBucket = -1;
+        _thumbShownBucket = -1;
         ThumbPopup.IsOpen = false;
     }
 
@@ -92,7 +108,7 @@ public partial class MainWindow
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 320;
+            bmp.DecodePixelWidth = 160; // 显示宽 160，解码小图更快
             bmp.UriSource = new Uri(shot);
             bmp.EndInit();
             bmp.Freeze();
@@ -123,6 +139,7 @@ public partial class MainWindow
                 double lastDropped = 0;
                 while (gen == _thumbGen)
                 {
+                    if (_seeking) { Thread.Sleep(50); continue; } // 拖动进度条时后台生成让路，松手再继续
                     int bucket = -1;
                     lock (_thumbLock)
                     {
@@ -146,7 +163,9 @@ public partial class MainWindow
                             {
                                 if (ThumbPopup.IsOpen && bucket == _thumbHoverBucket)
                                 {
+                                    _thumbShownBucket = bucket;
                                     ThumbImage.Source = img; // img 已 Freeze，可跨线程
+                                    _thumbPreviewHeight = 0;
                                     PositionThumbPreview(); // 图高变化后底边仍固定同一行
                                 }
                             });
