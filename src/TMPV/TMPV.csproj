@@ -7,7 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TMPV</AssemblyName>
     <!-- 定版图标：构建时由 tools/make-icon.ps1 按 Assets/icon.svg 同款绘制生成多尺寸 .ico -->
-    <ApplicationIcon>obj\app.ico</ApplicationIcon>
     <RootNamespace>TMPV</RootNamespace>
     <Version>1.0.0</Version>
     <Description>基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。</Description>
@@ -20,16 +19,6 @@
     <None Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <Target Name="GenerateAppIcon" BeforeTargets="BeforeBuild;CoreCompile"
-          Inputs="Assets\icon.svg;..\..\tools\make-icon.ps1" Outputs="obj\app.ico"
-          Condition="'$(OS)' == 'Windows_NT'">
-    <Exec Command="pwsh -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\make-icon.ps1&quot; -Out &quot;$(MSBuildProjectDirectory)\obj\app.ico&quot;"
-          ConsoleToMSBuild="true" ContinueOnError="true">
-      <Output TaskParameter="ConsoleOutput" PropertyName="IconLog" />
-      <Output TaskParameter="ExitCode" PropertyName="IconExit" />
-    </Exec>
-    <Error Condition="'$(IconExit)' != '0'" Text="make-icon failed ($(IconExit)): $(IconLog)" />
-  </Target>
 
   <!-- 构建前下载并解压 libmpv-2.dll（已缓存则跳过）。下载/解压失败直接报错，不静默缺失。 -->
   <Target Name="DownloadLibMpv" BeforeTargets="BeforeBuild"
