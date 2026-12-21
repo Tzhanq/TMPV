@@ -405,8 +405,8 @@ public sealed class SettingsWindow : Window
     private void BuildPlayback()
     {
         Group("倍速");
-        Row2(("常规倍速", NumberBox(_s.RegularSpeed, v => _s.RegularSpeed = v)),
-             ("长按倍速", NumberBox(_s.LongPressSpeed, v => _s.LongPressSpeed = v)));
+        Row2(("常规倍速", NumberBox(_s.RegularSpeed, v => _main.SetRegularSpeed(v))),
+             ("长按倍速", NumberBox(_s.LongPressSpeed, v => _main.SetLongPressSpeed(v))));
         Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v, 0.05, 2));
         Group("播放方式");
         Row2(("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "播完暂停" }, _s.PlayMode,

@@ -190,6 +190,9 @@ public partial class MainWindow : Window
         // 右键倍速恢复 1.00×、右键音量恢复 100（不弹菜单，内部子窗口同步）
         BtnSpeed.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetSpeed(); };
         BtnVolume.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetVolume(); };
+        // 全屏底栏在 Popup 独立窗口，窗口级滚轮收不到；按钮自身也挂同一处理
+        BtnSpeed.PreviewMouseWheel += OnWindowPreviewMouseWheel;
+        BtnVolume.PreviewMouseWheel += OnWindowPreviewMouseWheel;
         _host.MouseMessage += OnVideoMouse;
         _host.KeyMessage += OnVideoKey;
         _host.AllowDrop = true; // 拖到视频画面上也能打开（原生子窗不转发 WPF Drop）
@@ -458,7 +461,9 @@ public partial class MainWindow : Window
             ShowState("加载超时，无法播放此文件", item.Name + "（文件可能损坏或编码不受支持）");
         };
         _loadTimer.Start();
-        if (!_mpv.LoadFile(item.Path))
+        bool loaded = _mpv.LoadFile(item.Path);
+        ApplySpeedAndSync(); // loadfile 可能把速度重置回 1，加载后重新下发常规倍速
+        if (!loaded)
         {
             _loadingPath = null; _loadTimer.Stop();
             ShowState("无法播放此文件", "MPV 拒绝加载：" + item.Path);
@@ -541,21 +546,44 @@ public partial class MainWindow : Window
 
     // ---------- UI 刷新（4Hz，不拖慢播放） ----------
     // 倍速/音量三处同步：以 mpv 实际值为准，工具栏、面板勾选/图标、实际播放实时一致
+    // 倍速单一入口（总）：长按倍速只能在倍速子页面/设置里改；
+    // 滚轮、右键、面板常规列、设置常规、松开长按全部是常规倍速。
+    internal void SetRegularSpeed(double v, bool prompt = false)
+    {
+        _s.RegularSpeed = Math.Clamp(v, 0.1, 16);
+        _s.Save();
+        ApplySpeedAndSync();
+        if (prompt) Prompt($"倍速 {_s.RegularSpeed:0.00}×");
+    }
+    internal void SetLongPressSpeed(double v)
+    {
+        _s.LongPressSpeed = Math.Clamp(v, 0.1, 16);
+        _s.Save();
+        ApplySpeedAndSync(); // 长按进行中改了立即生效，否则只存值不改变当前播放
+    }
+    // 所有显示处同一调用同步：mpv 实际、工具栏、面板勾选、自定义框。
+    // 绝不拿 mpv 实际值反写常规倍速——无文件/加载时 mpv 默认 1.00
+    // 反写会把用户改的倍速锁死回 1 倍（改了没效果根源）；不一致时
+    // 把期望值重新下发给 mpv。
+    internal void ApplySpeedAndSync()
+    {
+        double expected = _longSpeedActive ? _s.LongPressSpeed : _s.RegularSpeed;
+        if (_mpv.IsAvailable && Math.Abs(_mpv.GetDouble("speed") - expected) > 0.001)
+            _mpv.SetDouble("speed", expected);
+        BtnSpeed.Content = $"{expected:0.00}×";
+        foreach (var (value, btn, regular) in _speedPanelButtons)
+        {
+            double cur = regular ? _s.RegularSpeed : _s.LongPressSpeed;
+            btn.Content = $"{value:0.00}×" + (Math.Abs(value - cur) < 0.001 ? "  ✓" : "");
+        }
+        foreach (var (box, regular) in _speedCustomBoxes)
+            if (!box.IsKeyboardFocused)
+                box.Text = (regular ? _s.RegularSpeed : _s.LongPressSpeed).ToString("0.0");
+    }
     private void SyncSpeedVolumeUi()
     {
         if (!_mpv.IsAvailable) return;
-        double speed = _mpv.GetDouble("speed");
-        if (speed > 0)
-        {
-            if (!_longSpeedActive && Math.Abs(speed - _s.RegularSpeed) > 0.001)
-                _s.RegularSpeed = speed; // 实际值回写，面板勾选与工具栏不再各说各话
-            BtnSpeed.Content = $"{speed:0.00}×";
-            foreach (var (value, btn, regular) in _speedPanelButtons)
-            {
-                double cur = regular ? _s.RegularSpeed : _s.LongPressSpeed;
-                btn.Content = $"{value:0.00}×" + (Math.Abs(value - cur) < 0.001 ? "  ✓" : "");
-            }
-        }
+        ApplySpeedAndSync();
         double volume = _mpv.GetDouble("volume");
         if (Math.Abs(volume - _lastVolumeUi) < 0.01 && _volumePopup?.IsOpen != true) return;
         _lastVolumeUi = volume;
@@ -838,9 +866,9 @@ public partial class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.Children.Add(SpeedColumn("常规倍速", new[] { 0.5, 1.0, 1.5, 2.0, 3.0 }, _s.RegularSpeed,
-            v => { _s.RegularSpeed = v; _mpv.SetDouble("speed", v); BtnSpeed.Content = $"{v:0.00}×"; _s.Save(); popup.IsOpen = false; }, 0));
+            v => { SetRegularSpeed(v); popup.IsOpen = false; }, 0));
         grid.Children.Add(SpeedColumn("长按倍速", new[] { 1.5, 2.0, 2.5, 3.0, 4.0 }, _s.LongPressSpeed,
-            v => { _s.LongPressSpeed = v; _s.Save(); popup.IsOpen = false; }, 1));
+            v => { SetLongPressSpeed(v); popup.IsOpen = false; }, 1));
         grid.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetSpeed(); };
         popup.Child = ThemedPopupBorder(grid);
         popup.Closed += (_, _) => _speedPopupClosedAt = DateTime.Now;
@@ -889,11 +917,10 @@ public partial class MainWindow : Window
         if (!overSpeed && !overVolume) return;
         e.Handled = true;
         _wheelAccum += e.Delta;
-        if (Math.Abs(_wheelAccum) < 60) return; // 高精度滚轮小步累积到一格
-        int delta = _wheelAccum; _wheelAccum = 0;
-        if ((DateTime.Now - _lastWheelAt).TotalMilliseconds < 60) return;
-        _lastWheelAt = DateTime.Now;
-        if (overSpeed) StepSpeed(delta);
+        if (Math.Abs(_wheelAccum) < 120) return; // 高精度滚轮累积满一格，余数保留不丢
+        int delta = _wheelAccum > 0 ? 120 : -120;
+        _wheelAccum -= delta;
+        if (overSpeed) StepSpeed(delta); // 滚轮只改常规倍速
         else SetVolume(_mpv.GetDouble("volume") + (delta > 0 ? 5 : -5));
     }
     private bool IsMouseOverControl(FrameworkElement el, MouseWheelEventArgs e)
@@ -904,20 +931,7 @@ public partial class MainWindow : Window
     }
     /// <summary>右键倍速恢复 1.00×：设置、mpv 实际速度、工具栏、倍速子窗口
     /// 勾选与自定义框同一调用内同步。长按倍速进行中只改常规值，松开即恢复 1.00×。</summary>
-    private void ResetSpeed()
-    {
-        _s.RegularSpeed = 1.0; _s.Save();
-        if (!_longSpeedActive) _mpv.SetDouble("speed", 1.0);
-        BtnSpeed.Content = "1.00×";
-        foreach (var (value, btn, regular) in _speedPanelButtons)
-        {
-            double cur = regular ? _s.RegularSpeed : _s.LongPressSpeed;
-            btn.Content = $"{value:0.00}×" + (Math.Abs(value - cur) < 0.001 ? "  ✓" : "");
-        }
-        foreach (var (box, regular) in _speedCustomBoxes)
-            box.Text = (regular ? _s.RegularSpeed : _s.LongPressSpeed).ToString("0.0");
-        Prompt("倍速 1.00×");
-    }
+    private void ResetSpeed() => SetRegularSpeed(1.0, prompt: true); // 右键只恢复常规倍速，长按值不动
     /// <summary>右键音量恢复 100：mpv、工具栏数字/图标、音量子窗口
     /// 数字/滑杆/喇叭同一调用内同步（SetVolume 内完成）。</summary>
     private void ResetVolume()
@@ -934,10 +948,7 @@ public partial class MainWindow : Window
             ? steps.FirstOrDefault(v => v > cur + 0.001, steps[^1])
             : steps.LastOrDefault(v => v < cur - 0.001, steps[0]);
         if (Math.Abs(next - cur) < 0.001) return;
-        _s.RegularSpeed = next; _s.Save();
-        if (!_longSpeedActive) _mpv.SetDouble("speed", next);
-        BtnSpeed.Content = $"{next:0.00}×";
-        Prompt($"倍速 {next:0.00}×");
+        SetRegularSpeed(next, prompt: true);
     }
     private void OnVolumePanel(object sender, RoutedEventArgs e)
     {
@@ -2378,8 +2389,7 @@ public partial class MainWindow : Window
                         _longTimer.Stop();
                         if (!_forwardDown) return;
                         _longSpeedActive = true;
-                        _mpv.SetDouble("speed", _s.LongPressSpeed);
-                        BtnSpeed.Content = $"{_s.LongPressSpeed:0.00}×";
+                        ApplySpeedAndSync();
                         Prompt($"倍速 {_s.LongPressSpeed:0.00}×");
                     };
                     _longTimer.Start();
@@ -2415,8 +2425,7 @@ public partial class MainWindow : Window
         if (_longSpeedActive)
         {
             _longSpeedActive = false;
-            _mpv.SetDouble("speed", _s.RegularSpeed); // 松开恢复常规倍速
-            BtnSpeed.Content = $"{_s.RegularSpeed:0.00}×";
+            ApplySpeedAndSync(); // 松开恢复常规倍速
         }
         else
         {
