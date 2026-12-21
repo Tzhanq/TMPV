@@ -1220,6 +1220,20 @@ public partial class MainWindow : Window
     {
         PlaylistPanel.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         PlaylistColumn.Width = _playlistVisible ? new GridLength(230) : new GridLength(0);
+        // 竖分界线随播放列表一起显隐，隐藏列表时不留一条孤线
+        PlaylistDivider.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
+        DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
+    }
+
+    // 底栏按钮往两边放：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
+    // 窄到放不下时右组换到第二行仍靠右，不遮挡、不溢出到播放列表下方
+    private void OnBottomBarSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool narrow = e.NewSize.Width < 680;
+        Grid.SetRow(ToolbarRight, narrow ? 1 : 0);
+        Grid.SetColumn(ToolbarRight, narrow ? 0 : 2);
+        Grid.SetColumnSpan(ToolbarRight, narrow ? 3 : 1);
+        ToolbarRight.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(0);
     }
 
     private void OnPin(object sender, RoutedEventArgs e)
@@ -1393,6 +1407,8 @@ public partial class MainWindow : Window
         TopBar.Visibility = Visibility.Collapsed;
         PlaylistPanel.Visibility = Visibility.Collapsed;
         PlaylistColumn.Width = new GridLength(0);
+        PlaylistDivider.Visibility = Visibility.Collapsed;
+        DividerColumn.Width = new GridLength(0);
         // 全屏/无边框都隐藏底部工具栏和进度条，只显示视频；
         // 全屏时鼠标移到最底部临时显示，移开自动隐藏
         BottomBar.Visibility = Visibility.Collapsed;
