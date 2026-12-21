@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private bool _seeking;
     private bool _showRemaining;
     private bool _tabOverlay;
+    private Key _lastKeyDownKey; private ModifierKeys _lastKeyDownMods; private DateTime _lastKeyDownAt = DateTime.MinValue; // 同一按键多路到达去重，防 Tab 浮层开关两次抵消
     private bool _fullscreen;
     private bool _borderless;
     private WindowState _prevState;
@@ -175,7 +176,11 @@ public partial class MainWindow : Window
                 ? "M8,8 L20,8 L20,20 L8,20 Z M4,16 L4,4 L16,4"
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         };
-        Activated += (_, _) => _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
+        Activated += (_, _) =>
+        {
+            _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
+            if (Keyboard.FocusedElement is not TextBox) Keyboard.Focus(this); // 焦点回主窗，Tab/快捷键才生效
+        };
         SizeChanged += (_, _) => { ApplyWindowClip(); ScheduleRedraw(); };
         // 缩略图预览：回调只给原点，实际位置由 PositionThumbPreview 用
         // HorizontalOffset/VerticalOffset 直接设定，每次鼠标移动都精确跟随，
@@ -1974,6 +1979,13 @@ public partial class MainWindow : Window
 
     private bool HandleKeyDown(Key key, ModifierKeys mods, bool isRepeat)
     {
+        // 同一次物理按键可能经 WPF PreviewKeyDown 与 mpv 子窗子类化两路到达：
+        // 非重复按键 120ms 内同键同修饰只处理一次，否则 Tab 等开关型功能
+        // 会被切换两次互相抵消，表现为按了没反应。长按重复(isRepeat)不受影响。
+        var nowKey = DateTime.Now;
+        if (!isRepeat && key == _lastKeyDownKey && mods == _lastKeyDownMods &&
+            (nowKey - _lastKeyDownAt).TotalMilliseconds < 120) return true;
+        if (!isRepeat) { _lastKeyDownKey = key; _lastKeyDownMods = mods; _lastKeyDownAt = nowKey; }
         if (key == Key.Escape)
         {
             if (_borderless) ExitBorderless();
