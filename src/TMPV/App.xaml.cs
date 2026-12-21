@@ -114,7 +114,7 @@ internal static class ThemeHelper
                     if (!frame.IsFrozen)
                     {
                         if (frame.CanFreeze) frame.Freeze();
-                        else { var clone = frame.Clone(); clone.Freeze(); frame = clone; }
+                        else { var clone = BitmapFrame.Create(frame); clone.Freeze(); frame = clone; }
                     }
                     _appIcon = frame;
                 }
