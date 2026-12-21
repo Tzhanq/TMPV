@@ -92,7 +92,8 @@ internal static class ThemeHelper
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
 
     private static ImageSource? _appIcon;
-    /// <summary>定版图标（嵌入 ico 最大帧）：任务栏/Alt-Tab/预览用。</summary>
+    /// <summary>定版图标最大最清晰版（1024 高清图）：任务栏/Alt-Tab/预览用，
+    /// 由系统按需缩放，绝不用最小帧放大变糊。exe 图标另含 16~256 多尺寸帧。</summary>
     public static ImageSource? AppIcon
     {
         get
@@ -100,6 +101,19 @@ internal static class ThemeHelper
             if (_appIcon != null) return _appIcon;
             try
             {
+                using var hd = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("TMPV.Assets.icon-hd.png.b64");
+                if (hd != null)
+                {
+                    string hdB64 = new System.IO.StreamReader(hd).ReadToEnd().Trim();
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = new System.IO.MemoryStream(Convert.FromBase64String(hdB64));
+                    bmp.EndInit(); bmp.Freeze();
+                    _appIcon = bmp;
+                    return _appIcon;
+                }
                 using var stream = System.Reflection.Assembly.GetExecutingAssembly()
                     .GetManifestResourceStream("TMPV.Assets.app.ico.b64");
                 if (stream == null) return null;
@@ -124,8 +138,45 @@ internal static class ThemeHelper
         }
     }
 
-    /// <summary>标题栏不放图标，但任务栏/Alt-Tab/预览必须有定版图标：
-    /// Window.Icon 设为定版图标供任务栏使用，WS_EX_DLGMODALFRAME 隐藏标题栏图标区。</summary>
+    /// <summary>无图标标题栏：自绘标题行只有文字+关闭叉，绝不放图标；
+    /// 任务栏/Alt-Tab/预览靠 Window.Icon 的高清大图显示。圆角跟全局资源。</summary>
+    public static (Border Root, TextBlock TitleText) NoIconChrome(Window window, string title, UIElement content)
+    {
+        window.WindowStyle = WindowStyle.None;
+        window.AllowsTransparency = true;
+        window.Background = Brushes.Transparent;
+        if (AppIcon != null) window.Icon = AppIcon;
+        var root = new Border { BorderThickness = new Thickness(1) };
+        root.SetResourceReference(Border.BackgroundProperty, "PanelBrush");
+        root.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        root.SetResourceReference(Border.CornerRadiusProperty, "CornerRadius");
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var titleText = new TextBlock { Text = title, FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+        var close = new Button { Content = "✕", Width = 34, Height = 32, Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0) };
+        close.Click += (_, _) => window.Close();
+        var titleBar = new Grid();
+        titleBar.Children.Add(titleText);
+        titleBar.Children.Add(close);
+        titleBar.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src)
+                for (DependencyObject? o = src; o != null; o = VisualTreeHelper.GetParent(o))
+                    if (o is Button) return;
+            try { window.DragMove(); } catch { }
+        };
+        grid.Children.Add(titleBar);
+        Grid.SetRow(content, 1);
+        grid.Children.Add(content);
+        root.Child = grid;
+        return (root, titleText);
+    }
+
+    /// <summary>标题栏不放图标（自绘标题栏保证），任务栏/预览用高清大图。</summary>
     public static void HideWindowIcon(Window window)
     {
         if (AppIcon != null) window.Icon = AppIcon;
