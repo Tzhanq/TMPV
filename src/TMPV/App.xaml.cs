@@ -75,9 +75,9 @@ internal static class ThemeHelper
             DwmSetWindowAttribute(hwnd, DwmUseImmersiveDarkMode, ref darkMode, sizeof(int));
             int corner = rounded ? 2 : 1;
             DwmSetWindowAttribute(hwnd, DwmWindowCornerPreference, ref corner, sizeof(int));
-            int caption = dark ? ColorRef(0x17, 0x18, 0x1D) : ColorRef(0xF3, 0xF4, 0xF6);
-            int text = dark ? ColorRef(0xE8, 0xE8, 0xEA) : ColorRef(0x11, 0x18, 0x27);
-            int border = dark ? ColorRef(0x26, 0x27, 0x2C) : ColorRef(0xE5, 0xE7, 0xEB);
+            int caption = dark ? ColorRef(0x17, 0x18, 0x1D) : ColorRef(0xFF, 0xFF, 0xFF); // 白天苹果白标题栏
+            int text = dark ? ColorRef(0xE8, 0xE8, 0xEA) : ColorRef(0x1D, 0x1D, 0x1F);
+            int border = dark ? ColorRef(0x26, 0x27, 0x2C) : ColorRef(0xD2, 0xD2, 0xD7); // 苹果灰边框
             DwmSetWindowAttribute(hwnd, DwmCaptionColor, ref caption, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmTextColor, ref text, sizeof(int));
             DwmSetWindowAttribute(hwnd, DwmBorderColor, ref border, sizeof(int));
