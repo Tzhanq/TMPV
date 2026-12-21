@@ -2,15 +2,15 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TMPV" Width="1180" Height="700" MinWidth="720" MinHeight="450"
-        WindowStyle="None" ResizeMode="CanResize"
-        Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
+        WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="True"
+        Background="Transparent" Foreground="{DynamicResource TextBrush}"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver"
         PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp"
         KeyboardNavigation.TabNavigation="None" KeyboardNavigation.ControlTabNavigation="None">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0"/>
   </WindowChrome.WindowChrome>
-  <Grid x:Name="RootGrid">
+  <Grid x:Name="RootGrid" Background="{DynamicResource BgBrush}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
@@ -134,7 +134,7 @@
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <WrapPanel x:Name="ToolbarLeft" Grid.Row="0" Grid.Column="0"
+            <WrapPanel x:Name="ToolbarLeft" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center"
                        Orientation="Horizontal" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
               <Button x:Name="BtnPrev" ToolTip="上一个视频 [" Click="OnPrev">
@@ -162,7 +162,7 @@
                     Data="M20,12 A8,8 0 1 1 18,6 M18,2 L18,7 L13,7"/>
             </Button>
             </WrapPanel>
-            <StackPanel x:Name="ToolbarRight" Grid.Row="0" Grid.Column="2"
+            <StackPanel x:Name="ToolbarRight" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center"
                         Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="BtnSubtitle" ToolTip="字幕 S" Click="OnSubtitleMenu" Margin="0,0,14,0">
               <StackPanel Orientation="Horizontal">
@@ -258,9 +258,9 @@
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="4*"/><ColumnDefinition Width="5*"/><ColumnDefinition Width="2.4*"/>
           </Grid.ColumnDefinitions>
-          <Button Grid.Column="0" Content="添加文件" FontSize="11" ToolTip="添加文件 Ctrl+O" Click="OnAddFiles" Margin="0,0,4,0"/>
-          <Button Grid.Column="1" Content="打开文件夹" FontSize="11" ToolTip="打开文件夹 Ctrl+Shift+O" Click="OnOpenFolder" Margin="0,0,4,0"/>
-          <Button Grid.Column="2" Content="清空" FontSize="11" ToolTip="清空播放列表" Click="OnClearPlaylist"/>
+          <Button Grid.Column="0" Style="{StaticResource VisibleButton}" Content="添加文件" FontSize="11" ToolTip="添加文件 Ctrl+O" Click="OnAddFiles" Margin="0,0,4,0"/>
+          <Button Grid.Column="1" Style="{StaticResource VisibleButton}" Content="打开文件夹" FontSize="11" ToolTip="打开文件夹 Ctrl+Shift+O" Click="OnOpenFolder" Margin="0,0,4,0"/>
+          <Button Grid.Column="2" Style="{StaticResource VisibleButton}" Content="清空" FontSize="11" ToolTip="清空播放列表" Click="OnClearPlaylist"/>
         </Grid>
       </Grid>
     </Grid>
