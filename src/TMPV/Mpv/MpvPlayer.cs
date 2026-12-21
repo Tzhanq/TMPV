@@ -99,6 +99,7 @@ public sealed class MpvPlayer : IDisposable
             }
             SetOption("hwdec", "auto-safe");          // 硬解优先，不支持自动软解
             SetOption("osc", "no");                    // 不用 MPV 自带界面
+            SetOption("osd-level", "3");               // Tab 媒体信息纯文字浮层靠 OSD 显示
             SetOption("input-default-bindings", "no"); // 按键全部由 TMPV 管
             SetOption("input-vo-keyboard", "no");
             SetOption("terminal", "no");
@@ -225,8 +226,13 @@ public sealed class MpvPlayer : IDisposable
     /// <summary>纯文字叠加层（Tab 媒体信息）：用 MPV 原生 OSD/ASS，无窗口无框。</summary>
     public void ShowOverlayText(string text)
     {
-        string ass = "{\\an7\\fs20\\bord1\\shad1}" + text.Replace("\n", "\\N");
-        Command("osd-overlay", "1", "ass-events", ass);
+        // ASS 转义：路径里的反斜杠/花括号不转义会被当成 ASS 标签，
+        // 整段浮层可能被丢弃（按 Tab 没反应）。先转义再换行。
+        string esc = text.Replace("\\", "\\\\").Replace("{", "\\{").Replace("}", "\\}")
+                         .Replace("\r\n", "\n").Replace("\n", "\\N");
+        string ass = "{\\an7\\fs20\\bord1\\shad1}" + esc;
+        SetString("osd-level", "3"); // 确保 OSD 浮层不被 osd-level 挡住
+        Command("osd-overlay", "1", "ass-events", ass, "1280", "720", "0", "no");
     }
     public void HideOverlay() => Command("osd-overlay", "1", "none", "");
     public void ShowOsd(string text) => Command("show-text", text, "900");
