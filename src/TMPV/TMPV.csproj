@@ -22,7 +22,7 @@
   <Target Name="DownloadLibMpv" BeforeTargets="BeforeBuild"
           Condition="'$(OS)' == 'Windows_NT' and !Exists('$(LibMpvCacheDir)libmpv-2.dll')">
     <Message Importance="high" Text="下载 libmpv: $(LibMpvUrl)" />
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $dir='$(LibMpvCacheDir)'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $arc=Join-Path $dir '$(LibMpvArchive)'; Invoke-WebRequest -Uri '$(LibMpvUrl)' -OutFile $arc -UseBasicParsing; $seven='C:\Program Files\7-Zip\7z.exe'; if (-not (Test-Path $seven)) { $seven=(Get-Command 7z -ErrorAction Stop).Source }; &amp; $seven x -y -o$dir $arc | Out-Null; if ($LASTEXITCODE -ne 0) { throw '7z 解压 libmpv 失败' }; if (-not (Test-Path (Join-Path $dir 'libmpv-2.dll'))) { throw '解压后未找到 libmpv-2.dll' }&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $dir='$(LibMpvCacheDir)'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $arc=Join-Path $dir '$(LibMpvArchive)'; Invoke-WebRequest -Uri '$(LibMpvUrl)' -OutFile $arc -UseBasicParsing; $seven='C:\Program Files\7-Zip\7z.exe'; if (-not (Test-Path $seven)) { $seven=(Get-Command 7z -ErrorAction Stop).Source }; &amp; $seven x -y &quot;-o$($dir.TrimEnd('\'))&quot; &quot;$arc&quot;; if ($LASTEXITCODE -ne 0) { throw '7z 解压 libmpv 失败' }; if (-not (Test-Path (Join-Path $dir 'libmpv-2.dll'))) { throw '解压后未找到 libmpv-2.dll' }&quot;" />
   </Target>
 
   <!-- 构建后把 libmpv-2.dll 与许可证说明复制到输出目录 -->
