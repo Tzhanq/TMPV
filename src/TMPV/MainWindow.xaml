@@ -17,20 +17,20 @@
     </Grid.RowDefinitions>
 
     <!-- 顶栏：左信息块止于播放列表分界线，右图标块在播放列表上方；关闭等图标永不被挤出 -->
-    <Grid x:Name="TopBar" Grid.Row="0" Background="{DynamicResource PanelBrush}">
+    <Grid x:Name="TopBar" Grid.Row="0" Background="{DynamicResource PanelBrush}" SizeChanged="OnTopBarSizeChanged">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="1"/>
         <ColumnDefinition x:Name="TopRightColumn" Width="230"/>
       </Grid.ColumnDefinitions>
-      <!-- 左块：第一行菜单+TMPV+文件名，第二行文件名下方分辨率·解码 -->
+      <!-- 左块：菜单+TMPV+文件名+分辨率·解码（窄时分辨率换第二行）；分界仅隐形布局界限，不画竖线 -->
       <Grid Grid.Column="0" Margin="14,5,10,5" VerticalAlignment="Center">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="BtnMainMenu" Grid.Row="0" Grid.Column="0" Padding="5,5" ToolTip="主菜单" Click="OnMainMenu">
           <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -40,7 +40,9 @@
         <TextBlock Grid.Row="0" Grid.Column="1" Text="TMPV" FontWeight="Bold" VerticalAlignment="Center" Margin="6,0,10,0"/>
         <TextBlock x:Name="TxtTitle" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center" MinWidth="0"
                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
-        <TextBlock x:Name="TxtResolution" Grid.Row="1" Grid.Column="2" FontSize="11" MinHeight="14"
+        <!-- 分辨率·解码：窗口够宽与文件名同一行，放不下自动换到文件名下第二行（代码切换） -->
+        <TextBlock x:Name="TxtResolution" Grid.Row="0" Grid.Column="3" FontSize="12"
+                   Margin="10,0,0,0" VerticalAlignment="Center"
                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource MutedBrush}"/>
       </Grid>
