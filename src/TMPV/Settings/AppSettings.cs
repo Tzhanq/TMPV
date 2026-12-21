@@ -126,6 +126,11 @@ public sealed class AppSettings
                         if (s.MouseRightDouble == "无边框（只展示视频）") s.MouseRightDouble = "无动作";
                         s.MouseMiddleClick = "无边框（只展示视频）";
                     }
+                    // 快捷键补齐：旧设置缺失的功能（如媒体信息 Tab）补回默认绑定，
+                    // 已有绑定不覆盖（用户改过的保留）
+                    foreach (var (act, binds) in DefaultShortcuts())
+                        if (!s.Shortcuts.TryGetValue(act, out var cur) || cur == null || cur.Count == 0)
+                            s.Shortcuts[act] = binds;
                     // v6：导出默认不保存绝对桌面路径，归一为空（动态桌面）；用户自改的其他地址保留
                     s.ExportFolder = NormalizeExportFolder(s.ExportFolder);
                     if (v < 6) { s.SettingsVersion = 6; s.Save(); }
