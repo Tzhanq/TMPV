@@ -26,8 +26,9 @@ public sealed class SettingsWindow : Window
     {
         _main = main;
         Title = L.English ? "TMPV Settings" : "TMPV 设置";
-        Width = 780; Height = 598;                 // 固定大小（含自绘无图标标题栏 38），六页同尺寸
-        ResizeMode = ResizeMode.NoResize;
+        Width = 780; Height = 598;                 // 默认大小（含自绘无图标标题栏 38），可调节
+        MinWidth = 520; MinHeight = 400;
+        ResizeMode = ResizeMode.CanResize; // 可拖边调节大小，调小等比例缩小（Viewbox）
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         SetResourceReference(Window.ForegroundProperty, "TextBrush");
@@ -98,7 +99,15 @@ public sealed class SettingsWindow : Window
         root.Children.Add(footer);
         var chrome = ThemeHelper.NoIconChrome(this, Title, root);
         _titleText = chrome.TitleText;
-        Content = chrome.Root;
+        chrome.Root.Width = 780; chrome.Root.Height = 598; // 设计尺寸
+        // 调小窗口整体等比例缩小；页内放不下仍有右边滚动条（ScrollViewer Auto）
+        Content = new Viewbox { Stretch = Stretch.Uniform,
+            StretchDirection = StretchDirection.DownOnly, Child = chrome.Root };
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this,
+            new System.Windows.Shell.WindowChrome { CaptionHeight = 0,
+                ResizeBorderThickness = new Thickness(6),
+                GlassFrameThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(0) });
         ShowPage("外观");
     }
 
@@ -394,10 +403,10 @@ public sealed class SettingsWindow : Window
         Row("音频输出设备", AudioDeviceCombo());
 
         Group("记录与提示");
-        // 开关两列，节约空间
+        // 开关三列，减少空白，尽量一页放下
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int c = 0; c < 3; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var toggles = new (string Label, bool Value, Action<bool> Set)[]
         {
             ("记住位置续播", _s.ResumePosition, v => _s.ResumePosition = v),
@@ -412,13 +421,13 @@ public sealed class SettingsWindow : Window
         };
         for (int i = 0; i < toggles.Length; i++)
         {
-            int row = i / 2, col = i % 2;
+            int row = i / 3, col = i % 3;
             while (grid.RowDefinitions.Count <= row)
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var item = new Grid { Margin = new Thickness(0, 6, 24, 6) };
+            var item = new Grid { Margin = new Thickness(0, 6, 14, 6) };
             item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             item.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            item.Children.Add(new TextBlock { Text = L.T(toggles[i].Label), VerticalAlignment = VerticalAlignment.Center });
+            item.Children.Add(new TextBlock { Text = L.T(toggles[i].Label), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
             var toggle = Toggle(toggles[i].Value, toggles[i].Set);
             Grid.SetColumn(toggle, 1);
             item.Children.Add(toggle);
@@ -455,7 +464,7 @@ public sealed class SettingsWindow : Window
             while (grid.RowDefinitions.Count <= row)
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             string action = actions[i];
-            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 16, 5) };
+            var item = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 16, 5) }; // 摆不下换行，不挤截断
             item.Children.Add(new TextBlock { Text = L.T(action), Width = 80, FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center });
             foreach (string binding in _s.Shortcuts[action].ToList())
