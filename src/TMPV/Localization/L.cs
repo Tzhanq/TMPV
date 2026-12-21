@@ -146,6 +146,7 @@ internal static class L
         ["记住位置续播"] = "Resume Position",
         ["全屏播放"] = "Fullscreen",
         ["全屏"] = "Fullscreen",
+        ["退出全屏"] = "Exit Fullscreen",
         ["无边框（只展示视频）"] = "Borderless (Video Only)",
         ["回退 5 秒"] = "Back 5s",
         ["前进 5 秒"] = "Forward 5s",

@@ -2324,7 +2324,8 @@ public partial class MainWindow : Window
             recent.Items.Add(Item("清空最近播放", () => { _s.RecentFiles.Clear(); _s.Save(); }));
         }
 
-        return Menu(
+        var items = new List<object>
+        {
             Item("暂停 / 播放", TogglePause, gesture: ShortcutText("播放/暂停")),
             Item("上一个视频", () => PlayIndex(_currentIndex - 1), gesture: ShortcutText("上一首")),
             Item("下一个视频", () => PlayIndex(_currentIndex + 1), gesture: ShortcutText("下一首")),
@@ -2334,12 +2335,17 @@ public partial class MainWindow : Window
             Item("记住位置续播", () => { _s.ResumePosition = !_s.ResumePosition; _s.Save(); }, _s.ResumePosition),
             recent,
             Item("全屏播放", ToggleFullscreen, gesture: ShortcutText("全屏")),
-            Item("无边框（只展示视频）", EnterBorderless),
-            Item("媒体详情", () => OnMediaDetails(this, new RoutedEventArgs()), gesture: ShortcutText("媒体信息")),
-            Item("设置", () => OnSettings(this, new RoutedEventArgs())),
-            Item("关于", ShowAbout),
-            new Separator(),
-            Item("关闭软件", QuitApp));
+        };
+        // 退出全屏：仅全屏时显示，点击退出全屏恢复窗口
+        if (_fullscreen)
+            items.Add(Item("退出全屏", ToggleFullscreen, gesture: ShortcutText("全屏")));
+        items.Add(Item("无边框（只展示视频）", EnterBorderless));
+        items.Add(Item("媒体详情", () => OnMediaDetails(this, new RoutedEventArgs()), gesture: ShortcutText("媒体信息")));
+        items.Add(Item("设置", () => OnSettings(this, new RoutedEventArgs())));
+        items.Add(Item("关于", ShowAbout));
+        items.Add(new Separator());
+        items.Add(Item("关闭软件", QuitApp));
+        return Menu(items.ToArray());
     }
 
     private void SetRotate(int degrees)
