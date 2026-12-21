@@ -144,6 +144,12 @@ internal static class ThemeHelper
     {
         window.WindowStyle = WindowStyle.None;
         window.AllowsTransparency = true;
+        if (window.ResizeMode == ResizeMode.CanResize)
+            System.Windows.Shell.WindowChrome.SetWindowChrome(window,
+                new System.Windows.Shell.WindowChrome { CaptionHeight = 0,
+                    ResizeBorderThickness = new Thickness(8), // 四边和四角都可以拖动缩放
+                    GlassFrameThickness = new Thickness(0),
+                    CornerRadius = new CornerRadius(0) });
         window.Background = Brushes.Transparent;
         if (AppIcon != null) window.Icon = AppIcon;
         var root = new Border { BorderThickness = new Thickness(1) };
