@@ -44,7 +44,8 @@ public sealed class AppSettings
     public string MouseLeftClick { get; set; } = "暂停/播放";
     public string MouseLeftDouble { get; set; } = "全屏播放";
     public string MouseRightClick { get; set; } = "打开菜单";
-    public string MouseRightDouble { get; set; } = "无边框（只展示视频）";
+    public string MouseRightDouble { get; set; } = "无动作";
+    public string MouseMiddleClick { get; set; } = "无边框（只展示视频）";
     public string MouseSideBack { get; set; } = "上一个视频";
     public string MouseSideForward { get; set; } = "下一个视频";
     public string WheelPlain { get; set; } = "无动作";
@@ -112,6 +113,14 @@ public sealed class AppSettings
                         s.SettingsVersion = 3;
                         s.Save();
                     }
+                    if (s.SettingsVersion < 5)
+                    {
+                        // 无边框改中键单击触发；右键双击不再进无边框
+                        if (s.MouseRightDouble == "无边框（只展示视频）") s.MouseRightDouble = "无动作";
+                        s.MouseMiddleClick = "无边框（只展示视频）";
+                        s.SettingsVersion = 5;
+                        s.Save();
+                    }
                     if (s.SettingsVersion < 4)
                     {
                         // 旧默认导出路径是桌面下的「视频帧」子文件夹，迁移到桌面本身
@@ -128,7 +137,7 @@ public sealed class AppSettings
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings { SettingsVersion = 4 };
+        return new AppSettings { SettingsVersion = 5 };
     }
 
     public void Save()
