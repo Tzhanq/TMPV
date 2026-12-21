@@ -198,14 +198,19 @@
             </StackPanel>
           </Grid>
         </StackPanel></Border>
-        <!-- 进度悬停预览：贴合内容的小框，位于进度条上方，不遮挡进度与按钮 -->
+        <!-- 进度悬停预览：宽度固定 170（图 160 + 内边距 4×2 + 边框 1×2），
+             缩略图四角对角线交点（中心点）的水平位置 = 预览框正中，
+             代码以此中心点对齐鼠标尖的垂直线；位于进度条上方，不遮挡进度与按钮 -->
         <Popup x:Name="ThumbPopup" PlacementTarget="{Binding ElementName=Progress}"
                Placement="Custom" AllowsTransparency="True" StaysOpen="True" IsHitTestVisible="False">
-          <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource AccentBrush}"
+          <Border x:Name="ThumbPreview" Width="170" Background="{DynamicResource PanelBrush}"
+                  BorderBrush="{DynamicResource AccentBrush}"
                   BorderThickness="1" CornerRadius="{DynamicResource CornerRadius}" Padding="4">
             <StackPanel>
-              <Image x:Name="ThumbImage" Width="160" Stretch="Uniform"/>
-              <TextBlock x:Name="ThumbTime" HorizontalAlignment="Center" Margin="0,3,0,1"/>
+              <Image x:Name="ThumbImage" Width="160" Stretch="Uniform"
+                     HorizontalAlignment="Center"/>
+              <TextBlock x:Name="ThumbTime" HorizontalAlignment="Center" TextAlignment="Center"
+                         TextTrimming="CharacterEllipsis" Margin="0,3,0,1"/>
             </StackPanel>
           </Border>
         </Popup>
@@ -234,7 +239,7 @@
                 </Grid.ColumnDefinitions>
                 <Path Grid.Column="0" Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
                       Stroke="White" StrokeThickness="1.8" StrokeLineJoin="Round"
-                      Data="M6,4 L16,12 L6,20 Z">
+                      Data="{StaticResource PlayTriangleGeometry}">
                   <Path.Style>
                     <Style TargetType="Path">
                       <Setter Property="Visibility" Value="Hidden"/>
