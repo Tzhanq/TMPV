@@ -5,7 +5,7 @@
         WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="False"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}"
         AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver"
-        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp"
+        PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp" PreviewMouseWheel="OnWindowPreviewMouseWheel"
         KeyboardNavigation.TabNavigation="None" KeyboardNavigation.ControlTabNavigation="None">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="0" GlassFrameThickness="0"/>
@@ -178,13 +178,17 @@
                 <TextBlock Text="音轨" Margin="5,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
-            <Button x:Name="BtnSpeed" ToolTip="倍速 V" Click="OnSpeedPanel" Content="1.00×" Margin="0,0,14,0" PreviewMouseWheel="OnSpeedWheel"/>
-            <Button x:Name="BtnVolume" ToolTip="音量 ↑/↓" Click="OnVolumePanel" Margin="0,0,14,0" PreviewMouseWheel="OnVolumeWheel">
+            <Button x:Name="BtnSpeed" ToolTip="倍速 V" Click="OnSpeedPanel" Content="1.00×" Margin="0,0,14,0" MinWidth="58"/>
+            <Button x:Name="BtnVolume" ToolTip="音量 ↑/↓" Click="OnVolumePanel" Margin="0,0,14,0">
               <StackPanel Orientation="Horizontal">
-                <Path x:Name="PathVolumeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
-                      StrokeThickness="1.7" StrokeLineJoin="Round"
-                      Data="M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"/>
-                <TextBlock x:Name="TxtVolume" Text="100" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                <Grid Width="18" Height="18" VerticalAlignment="Center">
+                  <Path x:Name="PathVolumeIcon" Width="16" Height="16" Stretch="Uniform"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Stroke="{DynamicResource TextBrush}"
+                        StrokeThickness="1.7" StrokeLineJoin="Round"
+                        Data="M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"/>
+                </Grid>
+                <TextBlock x:Name="TxtVolume" Text="100" MinWidth="30" Margin="5,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
             <Button x:Name="BtnMedia" ToolTip="媒体详情 Tab" Click="OnMediaDetails" Margin="0,0,14,0">
