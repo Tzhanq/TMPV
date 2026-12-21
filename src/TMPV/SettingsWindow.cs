@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using TMPV.Settings;
 
@@ -315,6 +316,7 @@ public sealed class SettingsWindow : Window
             ("播放时防止休眠", _s.PreventSleep, v => _s.PreventSleep = v),
             ("键盘媒体键", _s.MediaKeys, v => _s.MediaKeys = v),
             ("键盘行为提示", _s.KeyboardPrompt, v => _s.KeyboardPrompt = v),
+            ("画面比例跟随视频", _s.FitWindowToVideo, v => _s.FitWindowToVideo = v),
         };
         for (int i = 0; i < toggles.Length; i++)
         {
@@ -487,6 +489,24 @@ public sealed class SettingsWindow : Window
 
     private void BuildAbout()
     {
+        // 关于页可以放定版图标（其他窗口仍不放窗口图标）
+        try
+        {
+            using var stream = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("TMPV.Assets.app.ico.b64");
+            if (stream != null)
+            {
+                string b64 = new StreamReader(stream).ReadToEnd().Trim();
+                var img = new BitmapImage();
+                img.BeginInit();
+                img.CacheOption = BitmapCacheOption.OnLoad;
+                img.StreamSource = new MemoryStream(Convert.FromBase64String(b64));
+                img.EndInit();
+                _content.Children.Add(new Image { Source = img, Width = 72, Height = 72,
+                    HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 4) });
+            }
+        }
+        catch { /* 图标读不到不阻塞关于页 */ }
         var title = new TextBlock { Text = L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器"),
             FontWeight = FontWeights.Bold, FontSize = 15, TextWrapping = TextWrapping.Wrap };
         _content.Children.Add(title);
