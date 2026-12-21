@@ -1527,9 +1527,16 @@ public partial class MainWindow : Window
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
+    private bool ToggleDebounced()
+    {
+        if ((DateTime.Now - _lastToggleAt).TotalMilliseconds < 600) return true;
+        _lastToggleAt = DateTime.Now;
+        return false;
+    }
     private void ToggleFullscreen()
     {
-        if (_borderless) { ExitBorderless(); return; }
+        if (ToggleDebounced()) return;
+        if (_borderless) { ExitBorderless(force: true); return; }
         _fullscreen = !_fullscreen;
         if (_fullscreen) EnterFullScreenCore(borderless: false); // 只剩视频+底部播放栏
         else ExitFullScreenCore();
@@ -1537,14 +1544,14 @@ public partial class MainWindow : Window
 
     private void EnterBorderless()
     {
-        if (_borderless) return;
+        if (_borderless || ToggleDebounced()) return;
         if (_fullscreen) { _fullscreen = false; ExitFullScreenCore(); }
         _borderless = true;
         EnterFullScreenCore(borderless: true); // 整个屏幕只有视频
     }
-    private void ExitBorderless()
+    private void ExitBorderless(bool force = false)
     {
-        if (!_borderless) return;
+        if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
         ExitFullScreenCore();
     }
@@ -1931,13 +1938,20 @@ public partial class MainWindow : Window
     private double _panStartX, _panStartY;
 
     private DateTime _lastLeftUpAt = DateTime.MinValue;
+    private DateTime _lastDoubleAt = DateTime.MinValue;   // 一次双击只处理一次
+    private DateTime _lastToggleAt = DateTime.MinValue;   // 全屏/无边框切换防抖
     private Point _lastLeftUpPos;
     private int _lastMouseMsg; private long _lastMouseW, _lastMouseL; private DateTime _lastMouseAt;
     private void OnVideoMouse(int msg, IntPtr wParam, IntPtr lParam)
     {
         // 同一消息可能经宿主子类化、子窗子类化、WndProc 多路到达，只处理一次
         var now = DateTime.Now;
-        if (msg != 0x0200 && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
+        // 按钮消息多路到达时宿主/子窗坐标(lParam)可能不同，去重不能带坐标；
+        // 50ms 内同类按钮消息只处理一次（真人不可能 50ms 内重复按下）
+        bool isButton = msg is 0x0201 or 0x0202 or 0x0203 or 0x0204 or 0x0205 or 0x020B;
+        if (isButton && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
+            (now - _lastMouseAt).TotalMilliseconds < 50) return;
+        if (!isButton && msg != 0x0200 && msg == _lastMouseMsg && wParam.ToInt64() == _lastMouseW &&
             lParam.ToInt64() == _lastMouseL && (now - _lastMouseAt).TotalMilliseconds < 30) return;
         _lastMouseMsg = msg; _lastMouseW = wParam.ToInt64(); _lastMouseL = lParam.ToInt64(); _lastMouseAt = now;
         Dispatcher.Invoke(() =>
@@ -1979,6 +1993,8 @@ public partial class MainWindow : Window
                     if ((DateTime.Now - _lastLeftUpAt).TotalMilliseconds < DoubleClickMs &&
                         Math.Abs(x - _lastLeftUpPos.X) <= 4 && Math.Abs(y - _lastLeftUpPos.Y) <= 4)
                     {
+                        if ((DateTime.Now - _lastDoubleAt).TotalMilliseconds < 500) break;
+                        _lastDoubleAt = DateTime.Now;
                         _lastLeftUpAt = DateTime.MinValue;
                         _clickTimer?.Stop();
                         DoMouseAction(_s.MouseLeftDouble);
@@ -1996,6 +2012,8 @@ public partial class MainWindow : Window
                     _clickTimer.Start();
                     break;
                 case 0x0203: // 左键双击（左双击=全屏，与右键无边框严格区分）
+                    if ((DateTime.Now - _lastDoubleAt).TotalMilliseconds < 500) break;
+                    _lastDoubleAt = DateTime.Now;
                     _lastLeftUpAt = DateTime.MinValue;
                     _clickTimer?.Stop();
                     _suppressNextClickUp = true; // 双击后的松开不能再触发单击暂停
