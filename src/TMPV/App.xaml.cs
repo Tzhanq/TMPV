@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using TMPV.Settings;
 
 namespace TMPV;
@@ -90,9 +91,34 @@ internal static class ThemeHelper
     [DllImport("user32.dll")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
 
-    /// <summary>所有窗口不放图标：WS_EX_DLGMODALFRAME 隐藏标题栏图标区，清掉大小图标。</summary>
+    private static ImageSource? _appIcon;
+    /// <summary>定版图标（嵌入 ico 最大帧）：任务栏/Alt-Tab/预览用。</summary>
+    public static ImageSource? AppIcon
+    {
+        get
+        {
+            if (_appIcon != null) return _appIcon;
+            try
+            {
+                using var stream = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("TMPV.Assets.app.ico.b64");
+                if (stream == null) return null;
+                string b64 = new System.IO.StreamReader(stream).ReadToEnd().Trim();
+                var decoder = BitmapDecoder.Create(
+                    new System.IO.MemoryStream(Convert.FromBase64String(b64)),
+                    BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                _appIcon = decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+            }
+            catch { /* 图标读不到不阻塞 */ }
+            return _appIcon;
+        }
+    }
+
+    /// <summary>标题栏不放图标，但任务栏/Alt-Tab/预览必须有定版图标：
+    /// Window.Icon 设为定版图标供任务栏使用，WS_EX_DLGMODALFRAME 隐藏标题栏图标区。</summary>
     public static void HideWindowIcon(Window window)
     {
+        if (AppIcon != null) window.Icon = AppIcon;
         void Apply()
         {
             IntPtr hwnd = new WindowInteropHelper(window).Handle;
@@ -100,8 +126,7 @@ internal static class ThemeHelper
             const int GWL_EXSTYLE = -20, WS_EX_DLGMODALFRAME = 0x0001;
             long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_DLGMODALFRAME));
-            SendMessage(hwnd, 0x0080, IntPtr.Zero, IntPtr.Zero); // WM_SETICON ICON_SMALL
-            SendMessage(hwnd, 0x0080, new IntPtr(1), IntPtr.Zero); // ICON_BIG
+            // 不清 WM_SETICON：任务栏/Alt-Tab/预览靠它显示定版图标
         }
         if (new WindowInteropHelper(window).Handle != IntPtr.Zero) Apply();
         else window.SourceInitialized += (_, _) => Apply();
@@ -148,7 +173,7 @@ internal static class Dialogs
         bool result = false;
         if (!okOnly)
         {
-            var cancel = new Button { Content = L.T("取消"), Padding = new Thickness(16, 6, 16, 6) };
+            var cancel = new Button { Content = L.T("取消"), Padding = new Thickness(16, 6, 16, 6), Style = (Style)Application.Current.FindResource("VisibleButton") };
             cancel.Click += (_, _) => win.Close();
             buttons.Children.Add(cancel);
         }
