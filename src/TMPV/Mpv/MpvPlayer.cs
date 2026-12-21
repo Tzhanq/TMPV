@@ -92,6 +92,8 @@ public sealed class MpvPlayer : IDisposable
             SetOption("volume-max", "500");            // 音量扩增到 500
             SetOption("sub-auto", "exact");            // 同名字幕自动加载
             SetOption("save-position-on-quit", "no");  // 续播由 TMPV 自己记
+            SetOption("screenshot-format", "png");
+            SetOption("msg-level", "all=warn");
             int rc = mpv_initialize(_handle);
             if (rc < 0) { InitError = $"mpv_initialize 失败（{rc}）"; _handle = IntPtr.Zero; return; }
             _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "libmpv-events" };
@@ -124,7 +126,7 @@ public sealed class MpvPlayer : IDisposable
                 int reason = ev.Data != IntPtr.Zero ? Marshal.ReadInt32(ev.Data) : 0;
                 int error = ev.Data != IntPtr.Zero ? Marshal.ReadInt32(ev.Data, 4) : 0;
                 if (reason == 4 || error < 0) // MPV_END_FILE_REASON_ERROR = 4
-                    PlaybackError?.Invoke("文件可能已损坏，或编码格式不受支持。");
+                    PlaybackError?.Invoke($"文件可能已损坏，或编码格式不受支持。（MPV 错误码 {error}）");
                 else if (reason == 0) // EOF
                     EndOfFile?.Invoke();
             }
@@ -169,7 +171,11 @@ public sealed class MpvPlayer : IDisposable
 
     public static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
-    public void LoadFile(string path) => Command($"loadfile {Quote(path)} replace");
+    public bool LoadFile(string path)
+    {
+        if (_handle == IntPtr.Zero) return false;
+        return mpv_command_string(_handle, $"loadfile {Quote(path)} replace") >= 0;
+    }
     public void SeekRelative(double seconds) =>
         Command($"seek {seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} relative");
     public void SeekAbsolute(double seconds) =>
@@ -203,6 +209,7 @@ public sealed class MpvPlayer : IDisposable
         if (_handle != IntPtr.Zero)
         {
             mpv_wakeup(_handle);
+            _eventThread?.Join(600); // 先停事件线程再销毁，避免关窗崩溃
             mpv_terminate_destroy(_handle);
             _handle = IntPtr.Zero;
         }
