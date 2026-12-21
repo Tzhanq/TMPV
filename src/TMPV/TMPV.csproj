@@ -9,9 +9,9 @@
     <RootNamespace>TMPV</RootNamespace>
     <Version>1.0.0</Version>
     <Description>基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。</Description>
-    <!-- libmpv 自动打包：固定版本，来源 SourceForge mpv-player-windows 官方 dev 构建 -->
-    <LibMpvArchive>mpv-dev-x86_64-20261108-git-55d3feb45c.7z</LibMpvArchive>
-    <LibMpvUrl>https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/$(LibMpvArchive)</LibMpvUrl>
+    <!-- libmpv 自动打包：固定版本，来源 shinchiro/mpv-winbuild-cmake GitHub Release（SourceForge 对非浏览器下载返回拦截页，改用 GitHub 直链） -->
+    <LibMpvArchive>mpv-dev-x86_64-20261210-git-afd386480c.7z</LibMpvArchive>
+    <LibMpvUrl>https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/$(LibMpvArchive)</LibMpvUrl>
     <LibMpvCacheDir>$(MSBuildProjectDirectory)\obj\libmpv\</LibMpvCacheDir>
   </PropertyGroup>
   <ItemGroup>
