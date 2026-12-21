@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TMPV.Settings;
 
@@ -34,10 +35,23 @@ public sealed class AppSettings
     public bool KeyboardPrompt { get; set; } = true;
     public bool FitWindowToVideo { get; set; } = true; // 画面框比例跟随视频，无多余黑边
 
-    // 导出
-    // 默认导出到当前用户桌面（动态取，换电脑/账户自动对应其桌面）
-    public string ExportFolder { get; set; } =
-        Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+    // 导出：空字符串 = 默认当前用户桌面（运行时动态取，不把某台机器的绝对路径写死保存）
+    public string ExportFolder { get; set; } = "";
+    [JsonIgnore]
+    public string EffectiveExportFolder => string.IsNullOrWhiteSpace(ExportFolder)
+        ? Environment.GetFolderPath(Environment.SpecialFolder.Desktop)
+        : Environment.ExpandEnvironmentVariables(ExportFolder.Trim());
+    // 等于当前桌面（或旧默认桌面\视频帧）的路径归一为空，保存的永远是万能默认
+    public static string NormalizeExportFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+        string full = Environment.ExpandEnvironmentVariables(path.Trim()).TrimEnd('\\', '/');
+        if (string.Equals(full, desktop.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(full, Path.Combine(desktop, "视频帧"), StringComparison.OrdinalIgnoreCase))
+            return "";
+        return path.Trim();
+    }
     public string ExportFormat { get; set; } = "PNG";
 
     // 鼠标：动作名
@@ -96,52 +110,34 @@ public sealed class AppSettings
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath, Encoding.UTF8));
                 if (s != null)
                 {
-                    if (s.SettingsVersion < 2)
+                    int v = s.SettingsVersion;
+                    if (v < 2)
                     {
-                        // 旧版默认常规倍速 1.50 是默认值遗留，改回 1.00；随机播放已改为播完暂停
                         if (Math.Abs(s.RegularSpeed - 1.5) < 0.001) s.RegularSpeed = 1.0;
                         if (s.PlayMode == "随机播放") s.PlayMode = "播完暂停";
-                        s.Volume = 100; // 默认声音重置为 100（只迁移一次，之后记住音量才生效）
-                        s.SettingsVersion = 2;
-                        s.Save();
+                        s.Volume = 100;
                     }
-                    if (s.SettingsVersion < 3)
+                    if (v < 3 && s.MouseRightDouble == "全屏播放" && s.MouseLeftDouble == "全屏播放")
+                        s.MouseRightDouble = "无边框（只展示视频）";
+                    if (v < 5)
                     {
-                        // 左双击=全屏、右键双击=无边框，严格区分；旧保存若右键也是全屏则纠正
-                        if (s.MouseRightDouble == "全屏播放" && s.MouseLeftDouble == "全屏播放")
-                            s.MouseRightDouble = "无边框（只展示视频）";
-                        s.SettingsVersion = 3;
-                        s.Save();
-                    }
-                    if (s.SettingsVersion < 5)
-                    {
-                        // 无边框改中键单击触发；右键双击不再进无边框
                         if (s.MouseRightDouble == "无边框（只展示视频）") s.MouseRightDouble = "无动作";
                         s.MouseMiddleClick = "无边框（只展示视频）";
-                        s.SettingsVersion = 5;
-                        s.Save();
                     }
-                    if (s.SettingsVersion < 4)
-                    {
-                        // 旧默认导出路径是桌面下的「视频帧」子文件夹，迁移到桌面本身
-                        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                        if (string.IsNullOrWhiteSpace(s.ExportFolder) ||
-                            string.Equals(s.ExportFolder.TrimEnd('\\', '/'),
-                                Path.Combine(desktop, "视频帧"), StringComparison.OrdinalIgnoreCase))
-                            s.ExportFolder = desktop;
-                        s.SettingsVersion = 4;
-                        s.Save();
-                    }
+                    // v6：导出默认不保存绝对桌面路径，归一为空（动态桌面）；用户自改的其他地址保留
+                    s.ExportFolder = NormalizeExportFolder(s.ExportFolder);
+                    if (v < 6) { s.SettingsVersion = 6; s.Save(); }
                     return s;
                 }
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings { SettingsVersion = 5 };
+        return new AppSettings { SettingsVersion = 6 };
     }
 
     public void Save()
     {
+        ExportFolder = NormalizeExportFolder(ExportFolder); // 默认桌面永不以绝对路径落盘
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
