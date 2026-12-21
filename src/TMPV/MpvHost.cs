@@ -40,6 +40,7 @@ public sealed class MpvHost : HwndHost
     [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
     [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr newLong);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(int color);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
@@ -108,7 +109,6 @@ public sealed class MpvHost : HwndHost
         else if (!ShowEmpty)
         {
             AttachToMpvChild();
-            if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5);
             SyncAndRedraw(); ForceRedraw();
         }
     }
@@ -123,6 +123,7 @@ public sealed class MpvHost : HwndHost
                 // 只同步直接子窗口：mpv 内部更深层的窗口有自己的布局，
                 // 把它们也拉满宿主会造成黑条/画面重复残留
                 if (GetParent(child) != _hwnd) return true;
+                if (!ShowEmpty && !ShowCover && !IsWindowVisible(child)) ShowWindow(child, 5);
                 bool same = GetWindowRect(child, out var wr) &&
                             wr.Right - wr.Left == rc.Right && wr.Bottom - wr.Top == rc.Bottom;
                 if (!same)
@@ -142,10 +143,9 @@ public sealed class MpvHost : HwndHost
     {
         if (_hwnd == IntPtr.Zero || ShowEmpty || ShowCover) return;
         AttachToMpvChild();
-        if (_mpvChild != IntPtr.Zero && !IsWindowVisible(_mpvChild))
+        if (_mpvChild == IntPtr.Zero || !IsWindowVisible(_mpvChild))
         {
-            ShowWindow(_mpvChild, 5);
-            SyncAndRedraw(); ForceRedraw();
+            SyncAndRedraw(); ForceRedraw(); // Sync 会把全部直接子窗重新显示+对齐
         }
     }
 
@@ -165,14 +165,19 @@ public sealed class MpvHost : HwndHost
     {
         ShowEmpty = false; ShowCover = false;
         AttachToMpvChild();
-        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 5); // SW_SHOW
-        SyncAndRedraw(); // 不擦除宿主背景，避免先白后画闪一下
+        SyncAndRedraw(); // 显示全部直接子窗+对齐；不擦除宿主背景，避免先白后画闪一下
+        ForceRedraw();
     }
 
     private void HideMpvChild()
     {
-        if (_mpvChild == IntPtr.Zero) AttachToMpvChild();
-        if (_mpvChild != IntPtr.Zero) ShowWindow(_mpvChild, 0); // SW_HIDE，露出 GDI 空状态
+        AttachToMpvChild();
+        if (_hwnd != IntPtr.Zero)
+            EnumChildWindows(_hwnd, (child, _) =>
+            {
+                if (GetParent(child) == _hwnd) ShowWindow(child, 0); // SW_HIDE 全部直接子窗，露出 GDI 空状态
+                return true;
+            }, IntPtr.Zero);
     }
 
     /// <summary>
@@ -184,11 +189,23 @@ public sealed class MpvHost : HwndHost
     {
         if (_hwnd == IntPtr.Zero) return;
         _subProc ??= SubclassProc;
+        // mpv 换文件可能重建子窗：旧句柄已销毁时绝不能继续拿它 Show/隐藏（黑屏只有声音）
+        if (_mpvChild != IntPtr.Zero && !IsWindow(_mpvChild)) _mpvChild = IntPtr.Zero;
+        foreach (var dead in _origProcs.Keys.Where(h => h != _hwnd && !IsWindow(h)).ToList())
+            _origProcs.Remove(dead);
         var targets = new List<IntPtr> { _hwnd };
         EnumChildWindows(_hwnd, (child, _) => { targets.Add(child); return true; }, IntPtr.Zero);
+        // 当前画面子窗 = 面积最大的直接子窗，每次重新认定，不认旧句柄
+        IntPtr best = IntPtr.Zero; long bestArea = -1;
         foreach (IntPtr t in targets)
         {
-            if (t != _hwnd && _mpvChild == IntPtr.Zero) _mpvChild = t;
+            if (t == _hwnd || GetParent(t) != _hwnd) continue;
+            long area = GetWindowRect(t, out var wr) ? (long)(wr.Right - wr.Left) * (wr.Bottom - wr.Top) : 0;
+            if (area > bestArea) { bestArea = area; best = t; }
+        }
+        if (best != IntPtr.Zero) _mpvChild = best;
+        foreach (IntPtr t in targets)
+        {
             if (_origProcs.ContainsKey(t)) continue;
             IntPtr orig = SetWindowLongPtr(t, -4, Marshal.GetFunctionPointerForDelegate(_subProc));
             if (orig != IntPtr.Zero) _origProcs[t] = orig;
