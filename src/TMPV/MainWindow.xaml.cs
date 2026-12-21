@@ -56,6 +56,8 @@ public partial class MainWindow : Window
     }
     private WindowState _prevState;
     private Rect _prevBounds;
+    private bool _hasPrevBounds; // 多点中键/全屏不覆盖原始外框，退出必回原样
+    private int _freezeCount;
     private bool _prevTopmost;
     private DispatcherTimer? _loadTimer;
     private string? _loadingPath;
@@ -1183,15 +1185,22 @@ public partial class MainWindow : Window
     {
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
-        byte frameA = (byte)Math.Round(Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 255); // 边框透明度，视频不受影响
-        SolidColorBrush Frame(Color c) => FrozenBrush(Color.FromArgb(frameA, c.R, c.G, c.B)); // 透明度变化新建冻结刷子替换，绝不改已冻结对象
+        double frameOpacity = Math.Clamp(_s.FrameOpacity, 0.2, 1.0); // 边框透明度，视频不受影响
         var pal = ThemeHelper.ColorsOf(dark); // 色板单一来源，白天/夜晚只是分
-        res["BgBrush"] = Frame(pal.Bg);
-        res["PanelBrush"] = Frame(pal.Panel);
-        res["VideoBgBrush"] = FrozenBrush(Colors.Black); // 无画面区永远纯黑，白天主题也不许白溢出
+        // 边框透明度只在窗口内向背景色混合，刷子永远不透明（alpha=255）：
+        // 半透明刷子在切换瞬间会露出桌面形成透明条/闪烁，这是根源之一。
+        Color Blend(Color c) => Color.FromRgb(
+            (byte)Math.Round(c.R * frameOpacity + pal.Bg.R * (1 - frameOpacity)),
+            (byte)Math.Round(c.G * frameOpacity + pal.Bg.G * (1 - frameOpacity)),
+            (byte)Math.Round(c.B * frameOpacity + pal.Bg.B * (1 - frameOpacity)));
+        SolidColorBrush Frame(Color c) => FrozenBrush(Blend(c)); // 变化新建冻结刷子替换，绝不改已冻结对象
+        res["BgBrush"] = FrozenBrush(pal.Bg); // 根背景永远不透明，切换间隙不露桌面
+        res["PanelBrush"] = Frame(pal.Panel); // 白天苹果白
+        res["VideoBgBrush"] = FrozenBrush(Colors.Black); // mpv 画面内黑边纯黑
+        res["VideoAreaBrush"] = FrozenBrush(pal.VideoArea); // 中间底色：白天苹果灰 #EDEDEF
         res["TextBrush"] = FrozenBrush(pal.Text);
         res["MutedBrush"] = FrozenBrush(pal.Muted);
-        res["BorderBrush"] = Frame(pal.Border);
+        res["BorderBrush"] = FrozenBrush(pal.Border); // 分割线颜色，不随透明度变淡消失
         res["PanelBrush2"] = Frame(pal.Panel2);
         res["HoverBrush"] = Frame(pal.Hover);
         ThemeIcon.Data = FrozenGeometry(dark
@@ -1199,7 +1208,7 @@ public partial class MainWindow : Window
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
         try { res["AccentBrush"] = FrozenBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
         catch { res["AccentBrush"] = FrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6)); } // 无效时也用新建冻结默认蓝，不留未冻结旧刷子
-        _host.SetColors(((SolidColorBrush)res["BgBrush"]).Color, // 遮挡/空状态整版随主题：白天白底黑字、夜晚黑底白字，整体切换
+        _host.SetColors(((SolidColorBrush)res["VideoAreaBrush"]).Color, // 空状态/遮挡中间底色与视频区一致：白天苹果灰、夜晚深灰，整版切换
             ((SolidColorBrush)res["TextBrush"]).Color,
             ((SolidColorBrush)res["MutedBrush"]).Color,
             ((SolidColorBrush)res["AccentBrush"]).Color);
@@ -1220,7 +1229,7 @@ public partial class MainWindow : Window
                 var ib = new ImageBrush(img) { Stretch = Stretch.UniformToFill }; ib.Freeze();
                 RootGrid.Background = ib;
                 var panel = ((SolidColorBrush)res["PanelBrush"]).Color;
-                res["PanelBrush"] = FrozenBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B));
+                res["PanelBrush"] = FrozenBrush(Color.FromRgb(panel.R, panel.G, panel.B)); // 背景图下仍不透明，防切换露桌面
             }
             catch { RootGrid.Background = null; }
         }
@@ -1268,7 +1277,7 @@ public partial class MainWindow : Window
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
         // 只动上面白条和右边框：右边播放列表整体隐藏/恢复、文件信息立马
-        // 隐藏、白条等比例缩小到该有位置、图标移到左边单行。视频画面
+        // 隐藏、白条等比例缩小到该有位置、前3图标向右对齐贴住4按钮。视频画面
         // 钉住原尺寸原位置，不动、不刷新、不改比例、不重算黑边。
         if (_fullscreen || _borderless) return;
         bool show = !_playlistVisible;
@@ -1290,8 +1299,8 @@ public partial class MainWindow : Window
             _playlistVisible = show;
             ApplyPlaylistVisibility();
             WindowState = WindowState.Maximized;
+            UpdateLayout(); UnpinVideoSize(); // 冻结期间完成最终布局，解冻只呈现一帧
             FreezeRedraw(false);
-            UpdateLayout(); UnpinVideoSize();
             return;
         }
         else if (WindowState == WindowState.Normal)
@@ -1314,8 +1323,8 @@ public partial class MainWindow : Window
         }
         _playlistVisible = show;
         ApplyPlaylistVisibility();
+        UpdateLayout(); UnpinVideoSize(); // 冻结期间完成最终布局：解冻前不呈现中间帧（空白透明闪烁根源）
         FreezeRedraw(false);
-        UpdateLayout(); UnpinVideoSize(); // 最终尺寸与钉住一致，松开不触发视频变化
     }
     private void ApplyPlaylistVisibility()
     {
@@ -1325,47 +1334,31 @@ public partial class MainWindow : Window
         DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
         ApplyTopBarPlaylistLayout();
     }
-    // 顶栏白条随播放列表显隐整体切换：显示=文件信息在左、图标在右上方；
-    // 隐藏=文件信息立马隐藏、图标移到左边与 TMPV 同排单行；白条宽度随窗口
-    // 整体等比例缩小/放大（拖四边四角同理），不分两行、白条高度恒定
+    // 顶栏白条随播放列表显隐：隐藏只去掉文件信息文字，白条随窗口收窄；
+    // 前3图标始终向右对齐贴住最右4按钮，不分两行、白条高度恒定
     private void ApplyTopBarPlaylistLayout()
     {
-        if (_playlistVisible)
+        // 前3个图标与最右4个固定按钮同一套控制：永远在顶栏右块向右对齐、
+        // 贴住4按钮（同为 28x32、间距1、VerticalAlignment Center），
+        // 播放列表显隐只隐藏/恢复文件信息文字，图标不搬家、不左移。
+        TxtTitle.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
+        TxtResolution.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (TopRightPanel.Parent != TopBar)
         {
-            TxtTitle.Visibility = Visibility.Visible;
-            TxtResolution.Visibility = Visibility.Visible;
-            if (TopRightPanel.Parent != TopBar)
-            {
-                ((Panel)TopRightPanel.Parent).Children.Remove(TopRightPanel);
-                TopBar.Children.Add(TopRightPanel);
-            }
-            Grid.SetColumn(TopRightPanel, 2); Grid.SetRow(TopRightPanel, 0);
-            Grid.SetRowSpan(TopRightPanel, 1);
-            TopRightPanel.HorizontalAlignment = HorizontalAlignment.Right;
-            TopRightPanel.Margin = new Thickness(0);
-            TopRightColumn.Width = new GridLength(90);
-            TopRow1.Height = new GridLength(32);
-            UpdateTopBarLayout();
+            ((Panel)TopRightPanel.Parent).Children.Remove(TopRightPanel);
+            TopBar.Children.Add(TopRightPanel);
         }
-        else
-        {
-            TxtTitle.Visibility = Visibility.Collapsed;
-            TxtResolution.Visibility = Visibility.Collapsed;
-            if (TopRightPanel.Parent != TopLeftGrid)
-            {
-                ((Panel)TopRightPanel.Parent).Children.Remove(TopRightPanel);
-                TopLeftGrid.Children.Add(TopRightPanel);
-            }
-            Grid.SetColumn(TopRightPanel, 1); Grid.SetRow(TopRightPanel, 0);
-            Grid.SetRowSpan(TopRightPanel, 1);
-            TopRightPanel.HorizontalAlignment = HorizontalAlignment.Left;
-            TopRightPanel.VerticalAlignment = VerticalAlignment.Center;
-            TopRightPanel.Margin = new Thickness(2, 0, 0, 0);
-            TopRightColumn.Width = new GridLength(0);
-            TopRow1.Height = new GridLength(32); // 始终单行 32 高，不分两行
-        }
+        Grid.SetColumn(TopRightPanel, 2); Grid.SetRow(TopRightPanel, 0);
+        Grid.SetRowSpan(TopRightPanel, 1);
+        TopRightPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        TopRightPanel.VerticalAlignment = VerticalAlignment.Center;
+        TopRightPanel.Margin = new Thickness(0);
+        TopRightColumn.Width = new GridLength(90);
+        WindowButtonsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        WindowButtonsPanel.VerticalAlignment = VerticalAlignment.Center;
+        TopRow1.Height = new GridLength(32); // 始终单行 32 高，不分两行
+        if (_playlistVisible) UpdateTopBarLayout();
     }
-
     // 底栏：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
     // 窄时全部按钮按顺序流式排布，第一排放满再放第二排，不留空缺、对齐整齐
     private List<UIElement>? _toolbarRightItems;
@@ -1803,10 +1796,14 @@ public partial class MainWindow : Window
     // 全屏分=整屏+边缘覆盖容器+置顶，无边框分=当前画面矩形原样
     private void EnterImmersive(Rect bounds, bool overlays, bool topmost)
     {
-        _prevState = WindowState;
-        _prevBounds = WindowState == WindowState.Maximized
-            ? RestoreBounds : new Rect(Left, Top, Width, Height);
-        _prevTopmost = Topmost;
+        if (!_hasPrevBounds) // 已在沉浸中重复进入不覆盖原始外框（多点中键变透明/分离根源之一）
+        {
+            _prevState = WindowState;
+            _prevBounds = WindowState == WindowState.Maximized
+                ? RestoreBounds : new Rect(Left, Top, Width, Height);
+            _prevTopmost = Topmost;
+            _hasPrevBounds = true;
+        }
         FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
         SetChromeContainersVisible(false); // 各容器立马消失，只剩视频容器画面
         if (overlays) SetFullscreenOverlays(true);
@@ -1818,6 +1815,7 @@ public partial class MainWindow : Window
         Left = bounds.Left; Top = bounds.Top;
         Width = SafeSize(bounds.Width, 50); Height = SafeSize(bounds.Height, 50);
         if (topmost) Topmost = true;
+        UpdateLayout(); // 冻结期间完成最终布局，解冻只呈现一帧，不闪空白/透明
         FreezeRedraw(false);
         if (overlays) _host.SyncAndRedraw(); // 全屏画面铺满才同步；无边框视频不动不刷新
         Keyboard.Focus(this);
@@ -1849,6 +1847,8 @@ public partial class MainWindow : Window
         // 无边框退出同样只把边框加回来：钉住视频、恢复原外框，不比例适配、
         // 不刷新视频。fitAfter 旧逻辑已删（退出后改比例=视频被动）。
         if (pinVideo) PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
+        if (!_hasPrevBounds || _prevBounds.Width <= 0 || _prevBounds.Height <= 0)
+            _prevBounds = new Rect(Left, Top, SafeSize(Width, MinWindowWidth), SafeSize(Height, MinWindowHeight));
         FreezeRedraw(true);
         SetFullscreenOverlays(false);
         SetChromeContainersVisible(true);
@@ -1862,9 +1862,11 @@ public partial class MainWindow : Window
         Height = SafeSize(_prevBounds.Height, MinWindowHeight);
         WindowState = _prevState;
         EnsureTaskbarPresence();
+        UpdateLayout(); // 冻结期间完成最终布局（含顶栏/底栏恢复），解冻不留透明条
+        if (pinVideo) UnpinVideoSize();
+        _hasPrevBounds = false;
         FreezeRedraw(false);
-        if (pinVideo) { UpdateLayout(); UnpinVideoSize(); }
-        else _host.SyncAndRedraw(); // 全屏退出画面尺寸变了才同步一次
+        if (!pinVideo) _host.SyncAndRedraw(); // 全屏退出画面尺寸变了才同步一次；无边框视频不动
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1887,16 +1889,33 @@ public partial class MainWindow : Window
     // 所在矩形，只去掉标题栏/工具栏/播放列表等所有框框，画面大小位置完全不变。
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
+    // 批量切换只呈现最终一帧：冻结期间改容器/外框并完成布局，解冻时
+    // 必须失效重绘主窗表面——只发 WM_SETREDRAW true 不失效，旧顶栏会
+    // 残留显示、新露出的区域会是空白透明条（中键/播放列表闪烁根源）。
+    // 不带 RDW_ALLCHILDREN：只重绘 WPF 边框表面，视频子窗不动不刷新。
     private void FreezeRedraw(bool freeze)
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-            SendMessageW(hwnd, 0x000B, freeze ? IntPtr.Zero : new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW
+        if (hwnd == IntPtr.Zero) return;
+        if (freeze)
+        {
+            if (_freezeCount++ == 0)
+                SendMessageW(hwnd, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW FALSE
+        }
+        else if (_freezeCount > 0 && --_freezeCount == 0)
+        {
+            SendMessageW(hwnd, 0x000B, new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW TRUE
+            const uint RDW_INVALIDATE = 0x0001, RDW_UPDATENOW = 0x0100;
+            RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_UPDATENOW);
+            InvalidateVisual(); // WPF 表面同步重绘边框，视频子窗不在其中
+        }
     }
     private void EnterBorderless()
     {
         if (_borderless || ToggleDebounced()) return;
-        if (_fullscreen) { _fullscreen = false; ExitImmersive(); }
+        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); } // 先恢复布局再量画面，防量到全屏旧尺寸
         // 当前视频画面在屏幕上的矩形（DIP，最大化时也准确）
         var dpi = VisualTreeHelper.GetDpi(this);
         var screenPt = _host.PointToScreen(new Point(0, 0));
@@ -1909,11 +1928,10 @@ public partial class MainWindow : Window
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
         _borderless = true;
-        // 只隐藏其他边框只显示播放画面：钉住画面矩形，视频不动不刷新，
-        // 如最小化恢复。边框去掉后外框收缩到画面矩形即可。
-        PinVideoSize(picW, picH, HorizontalAlignment.Center, VerticalAlignment.Center);
+        // 只隐藏其他边框只显示播放画面：外框收缩到画面矩形，视频容器
+        // 恰好填满该矩形，画面大小位置不变、不刷新，如最小化恢复。
+        // 不再钉住/松开（松开在解冻后会多呈现一帧中间状态）。
         EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
-        UpdateLayout(); UnpinVideoSize();
     }
     private void ExitBorderless(bool force = false)
     {
