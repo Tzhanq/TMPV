@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TMPV</AssemblyName>
+    <ApplicationIcon>obj\app.ico</ApplicationIcon>
     <!-- 定版图标：构建时由 tools/make-icon.ps1 按 Assets/icon.svg 同款绘制生成多尺寸 .ico -->
     <RootNamespace>TMPV</RootNamespace>
     <Version>1.0.0</Version>
@@ -19,6 +20,10 @@
     <None Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+
+  <Target Name="GenerateAppIcon" BeforeTargets="BeforeBuild;CoreCompile" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="pwsh -NoProfile -Command &quot;$d='$(MSBuildProjectDirectory)\obj'; New-Item -ItemType Directory -Force $d | Out-Null; [IO.File]::WriteAllBytes((Join-Path $d 'app.ico'), [Convert]::FromBase64String((Get-Content -Raw '$(MSBuildProjectDirectory)\Assets\app.ico.b64').Trim()))&quot;" />
+  </Target>
 
   <!-- 构建前下载并解压 libmpv-2.dll（已缓存则跳过）。下载/解压失败直接报错，不静默缺失。 -->
   <Target Name="DownloadLibMpv" BeforeTargets="BeforeBuild"
