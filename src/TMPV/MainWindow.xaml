@@ -58,7 +58,7 @@
                    TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource MutedBrush}"/>
       </Grid>
-      <!-- 右块：图标间距放宽，距右边缘留边距，任何宽度完整显示 -->
+      <!-- 前3个图标：与最右4个固定按钮同一套位置/大小/方向控制（28x32、间距1、向右对齐贴住4按钮） -->
       <StackPanel x:Name="TopRightPanel" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                   HorizontalAlignment="Right" Margin="0">
         <Button x:Name="BtnTheme" Width="28" Height="32" Padding="0" Margin="1,0" VerticalAlignment="Center" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
@@ -116,7 +116,8 @@
         </Grid.RowDefinitions>
 
         <!-- 视频宿主必须始终可见真实创建，mpv 才能拿到非零 wid；空状态由宿主 GDI 绘制 -->
-        <Grid x:Name="VideoContainer" Grid.Row="0" Background="{DynamicResource VideoBgBrush}">
+        <!-- 中间底色苹果灰；容器本身不描边（无边框线），与顶/底栏靠底色区分 -->
+          <Grid x:Name="VideoContainer" Grid.Row="0" Background="{DynamicResource VideoAreaBrush}">
           <ContentControl x:Name="VideoHostSlot" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
         </Grid>
 
@@ -231,8 +232,9 @@
         </Popup>
       </Grid>
 
-      <!-- 隐形分界：只保留 1px 布局占位与显隐功能，不显示黑线黑边 -->
-      <Border x:Name="PlaylistDivider" Grid.Column="1" Background="Transparent"/>
+      <!-- 确定的分割线（保留）：视频列与播放列表之间 1px 竖线，整高含底栏行；
+           它是唯一分割线，视频容器顶/右不另描边框线 -->
+      <Border x:Name="PlaylistDivider" Grid.Column="1" Background="{DynamicResource BorderBrush}"/>
 
       <!-- 播放列表 -->
       <Grid x:Name="PlaylistPanel" Grid.Column="2" Background="{DynamicResource PanelBrush}">
