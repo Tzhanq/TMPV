@@ -112,13 +112,16 @@ public sealed class MpvHost : HwndHost
                 if (GetParent(child) != _hwnd) return true;
                 bool same = GetWindowRect(child, out var wr) &&
                             wr.Right - wr.Left == rc.Right && wr.Bottom - wr.Top == rc.Bottom;
-                if (!same) MoveWindow(child, 0, 0, rc.Right, rc.Bottom, false);
-                InvalidateRect(child, IntPtr.Zero, false); // 不擦除背景：擦除=白闪
-                UpdateWindow(child);
+                if (!same)
+                {
+                    MoveWindow(child, 0, 0, rc.Right, rc.Bottom, false);
+                    InvalidateRect(child, IntPtr.Zero, false); // 不擦除背景：擦除=白闪
+                    UpdateWindow(child);
+                }
+                // 尺寸没变（如中键无边框画面原样）绝不强制重画：流畅第一，不闪动
                 return true;
             }, IntPtr.Zero);
-        InvalidateRect(_hwnd, IntPtr.Zero, false);
-        UpdateWindow(_hwnd);
+        if (ShowEmpty) { InvalidateRect(_hwnd, IntPtr.Zero, false); UpdateWindow(_hwnd); }
     }
 
     public void RefreshEmpty()
@@ -1181,7 +1184,9 @@ public partial class MainWindow : Window
             Item("打开文件夹", () => OnOpenFolder(sender, e), gesture: ShortcutText("打开文件夹")),
             recent,
             Item("设置", () => OnSettings(sender, e)),
-            Item("关于", () => ShowAbout()));
+            Item("关于", () => ShowAbout()),
+            new Separator(),
+            Item("关闭软件", QuitApp));
         menu.PlacementTarget = BtnMainMenu;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
@@ -1242,15 +1247,15 @@ public partial class MainWindow : Window
     {
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
-        // 白色主题：暖灰白不纯白（护眼），视频区比外框再暗一点；黑色主题全黑白字
-        res["BgBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xED, 0xE8, 0xDA));
-        res["PanelBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Color.FromRgb(0xF4, 0xF0, 0xE4));
-        res["VideoBgBrush"] = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xE3, 0xDC, 0xCB));
-        res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1F, 0x1B, 0x12));
-        res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x67, 0x5A));
-        res["BorderBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xCF, 0xC6, 0xAE));
-        res["PanelBrush2"] = new SolidColorBrush(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xE9, 0xE3, 0xD3));
-        res["HoverBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xDD, 0xD5, 0xBF));
+        // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
+        res["BgBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
+        res["PanelBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
+        res["VideoBgBrush"] = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF));
+        res["TextBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
+        res["MutedBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
+        res["BorderBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
+        res["PanelBrush2"] = new SolidColorBrush(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
+        res["HoverBrush"] = new SolidColorBrush(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
         ThemeIcon.Data = Geometry.Parse(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
@@ -1314,19 +1319,50 @@ public partial class MainWindow : Window
         // 竖分界线随播放列表一起显隐，隐藏列表时不留一条孤线
         PlaylistDivider.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
+        // 顶栏右图标块与播放列表同宽对齐；列表隐藏时自适应，图标永远完整显示
+        TopRightColumn.Width = _playlistVisible ? new GridLength(230) : GridLength.Auto;
     }
 
-    // 底栏按钮往两边放：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
-    // 窄到放不下时右组换到第二行仍靠右，不遮挡、不溢出到播放列表下方
+    // 底栏：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
+    // 窄时全部按钮按顺序流式排布，第一排放满再放第二排，不留空缺、对齐整齐
+    private List<UIElement>? _toolbarRightItems;
+    private bool _toolbarWrapMode;
     private void OnBottomBarSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = e.NewSize.Width < 720; // 竖屏窄窗口工具栏变两行
-        Grid.SetRow(ToolbarRight, narrow ? 1 : 0);
-        Grid.SetColumn(ToolbarRight, narrow ? 0 : 2);
-        Grid.SetColumnSpan(ToolbarRight, narrow ? 3 : 1);
-        // 两行时右组左边缘与左组对齐，整齐不错位；一行时右组靠右对齐分界线
-        ToolbarRight.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        ToolbarRight.Margin = narrow ? new Thickness(0, 4, 0, 0) : new Thickness(0);
+        _toolbarRightItems ??= ToolbarRight.Children.Cast<UIElement>().ToList();
+        double available = e.NewSize.Width - 24; // 底栏左右内边距
+        double total = 0;
+        foreach (UIElement item in ToolbarLeft.Children.Cast<UIElement>()
+                     .Concat(_toolbarWrapMode ? Enumerable.Empty<UIElement>() : _toolbarRightItems))
+        {
+            item.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            total += item.DesiredSize.Width;
+        }
+        bool wrap = total > available;
+        if (wrap) ToolbarLeft.Width = available; // 给 WrapPanel 定宽才会排满换行
+        if (wrap == _toolbarWrapMode) return;
+        _toolbarWrapMode = wrap;
+        if (wrap)
+        {
+            foreach (UIElement item in _toolbarRightItems)
+            {
+                ToolbarRight.Children.Remove(item);
+                ToolbarLeft.Children.Add(item); // 并入 WrapPanel：排满第一行再换行
+            }
+            ToolbarRight.Visibility = Visibility.Collapsed;
+            Grid.SetColumnSpan(ToolbarLeft, 3);
+        }
+        else
+        {
+            foreach (UIElement item in _toolbarRightItems)
+            {
+                ToolbarLeft.Children.Remove(item);
+                ToolbarRight.Children.Add(item);
+            }
+            ToolbarRight.Visibility = Visibility.Visible;
+            Grid.SetColumnSpan(ToolbarLeft, 1);
+            ToolbarLeft.Width = double.NaN;
+        }
     }
 
     private void OnPin(object sender, RoutedEventArgs e)
@@ -1390,6 +1426,7 @@ public partial class MainWindow : Window
     private void OnMaximize(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnClose(object sender, RoutedEventArgs e) => Close();
+    private void QuitApp() { _s.Save(); Application.Current.Shutdown(); } // 关闭软件：保存设置后退出
 
     private void ShowAbout() => Dialogs.Show(this, L.T("关于 TMPV"),
         L.T("TMPV · 版本 1.0 · 基于 MPV 的定制播放器") + "\n" +
@@ -1583,6 +1620,14 @@ public partial class MainWindow : Window
     private Rect _borderlessPrevBounds;
     private WindowState _borderlessPrevState;
     private bool _borderlessPrevTopmost;
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageW(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    private void FreezeRedraw(bool freeze)
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            SendMessageW(hwnd, 0x000B, freeze ? IntPtr.Zero : new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW
+    }
     private void EnterBorderless()
     {
         if (_borderless || ToggleDebounced()) return;
@@ -1597,6 +1642,7 @@ public partial class MainWindow : Window
         double picLeft = screenPt.X / dpi.DpiScaleX, picTop = screenPt.Y / dpi.DpiScaleY;
         double picW = Math.Max(50, _host.ActualWidth), picH = Math.Max(50, _host.ActualHeight);
         _borderless = true;
+        FreezeRedraw(true); // 批量隐藏各栏+改外框一次呈现，画面不闪
         TopBar.Visibility = Visibility.Collapsed;
         BottomBar.Visibility = Visibility.Collapsed;
         PlaylistPanel.Visibility = Visibility.Collapsed;
@@ -1608,12 +1654,14 @@ public partial class MainWindow : Window
         ResizeMode = ResizeMode.NoResize;
         WindowState = WindowState.Normal;
         Left = picLeft; Top = picTop; Width = picW; Height = picH; // 画面矩形原样保留
+        FreezeRedraw(false);
         ScheduleRedraw();
     }
     private void ExitBorderless(bool force = false)
     {
         if (!_borderless || (!force && ToggleDebounced())) return;
         _borderless = false;
+        FreezeRedraw(true);
         TopBar.Visibility = Visibility.Visible;
         BottomBar.Visibility = Visibility.Visible;
         ApplyPlaylistVisibility();
@@ -1624,6 +1672,7 @@ public partial class MainWindow : Window
         Left = _borderlessPrevBounds.Left; Top = _borderlessPrevBounds.Top;
         Width = _borderlessPrevBounds.Width; Height = _borderlessPrevBounds.Height;
         WindowState = _borderlessPrevState;
+        FreezeRedraw(false);
         ScheduleRedraw();
     }
 
@@ -1995,7 +2044,9 @@ public partial class MainWindow : Window
             Item("无边框（只展示视频）", EnterBorderless),
             Item("媒体详情", () => OnMediaDetails(this, new RoutedEventArgs()), gesture: ShortcutText("媒体信息")),
             Item("设置", () => OnSettings(this, new RoutedEventArgs())),
-            Item("关于", ShowAbout));
+            Item("关于", ShowAbout),
+            new Separator(),
+            Item("关闭软件", QuitApp));
     }
 
     private void SetRotate(int degrees)
