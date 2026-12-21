@@ -86,7 +86,12 @@ public partial class MainWindow : Window
     private bool _rightMenuOpen, _rightSecondPress;
     private WindowState _lastWindowState = WindowState.Normal;
     private DispatcherTimer? _redrawTimer;
-    private double _thumbCenterX; // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
+    private double _thumbCenterX;
+    private double _durationCache;          // 拖动悬停用缓存时长，不逐条读 mpv 属性
+    private int _thumbShownBucket = -1;     // 当前显示档，同一档不重设图片
+    private double _thumbPreviewHeight;     // 预览框高缓存，换图才重测
+    private double _lastVolumeUi = -1;      // 音量图标只在变化时重设，两处同帧同步
+    private double _playlistWidthBeforeHide = double.NaN; // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
     private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
     [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
     // 双击判定收紧：不超过系统设置且上限 250ms，位移 4px，避免两次单击误触发
@@ -151,6 +156,7 @@ public partial class MainWindow : Window
                 new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(MaximizeHook);
         BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏鼠标在底栏上保持显示
         BottomBar.MouseLeave += (_, _) => HideFullscreenBar(); // 鼠标拿走立马消失，不延迟等待
+        PlaylistPanel.MouseLeave += (_, _) => { if (_fullscreen) PlaylistPanel.Visibility = Visibility.Collapsed; };
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
         {
@@ -419,6 +425,8 @@ public partial class MainWindow : Window
 
     private void OnFileLoaded()
     {
+        _suppressFitUntil = DateTime.MinValue; // 新视频才恢复比例适配（播放列表切换期间不重算）
+        _thumbShownBucket = -1;
         _loadingPath = null; _loadTimer?.Stop();
         _host.HideEmpty();       // 显示 mpv 子窗口画面
         _host.AttachToMpvChild(); // 子窗口可能重建，重新子类化转发消息
@@ -500,6 +508,8 @@ public partial class MainWindow : Window
             }
         }
         double volume = _mpv.GetDouble("volume");
+        if (Math.Abs(volume - _lastVolumeUi) < 0.01 && _volumePopup?.IsOpen != true) return;
+        _lastVolumeUi = volume;
         TxtVolume.Text = ((int)volume).ToString();
         PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(volume));
         if (_volumePopup?.IsOpen == true)
@@ -519,7 +529,7 @@ public partial class MainWindow : Window
         if (!_mpv.IsAvailable || _currentIndex < 0) return;
         SyncSpeedVolumeUi();
         double pos = _mpv.GetDouble("time-pos");
-        double dur = _mpv.GetDouble("duration");
+        double dur = _durationCache = _mpv.GetDouble("duration");
         bool paused = _mpv.GetBool("pause");
         if (_lastPaused != paused)
         {
@@ -902,6 +912,7 @@ public partial class MainWindow : Window
         popup.IsOpen = true;
     }
 
+    // 喇叭本体坐标完全不变，静音只把声波弧线换成叉，图标不整体替换、不跳大小
     private static string VolumeIconData(double volume) => volume <= 0
         ? "M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9.5 L21,14.5 M21,9.5 L17,14.5"
         : "M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15";
@@ -925,8 +936,20 @@ public partial class MainWindow : Window
         value = Math.Clamp(value, 0, 500);
         _mpv.SetBool("mute", false);
         _mpv.SetDouble("volume", value);
+        // 工具栏与面板同一调用内同帧同步，绝不一个快一个慢
+        _lastVolumeUi = value;
         TxtVolume.Text = ((int)value).ToString();
         PathVolumeIcon.Data = FrozenGeometry(VolumeIconData(value));
+        if (_volumePopup?.IsOpen == true)
+        {
+            if (_volumeNumber != null) _volumeNumber.Text = ((int)value).ToString();
+            if (_volumeSpeakerPath != null)
+                _volumeSpeakerPath.Data = FrozenGeometry(VolumeIconData(value));
+            if (_volumeSpeakerBtn != null)
+                _volumeSpeakerBtn.ToolTip = L.T(value <= 0 ? "恢复音量" : "静音");
+            if (_volumeSlider != null && Math.Abs(_volumeSlider.Value - value) > 0.5)
+                _volumeSlider.Value = value;
+        }
         if (prompt) Prompt($"音量 {(int)value}");
     }
 
@@ -953,6 +976,7 @@ public partial class MainWindow : Window
     {
         if (_seeking) _mpv.SeekAbsolute(Progress.Value);
         _seeking = false;
+        StartThumbPregeneration(); // 松手后再补生成拖动时跳过的缩略图档
     }
     private void OnProgressChanged(object sender, RoutedPropertyChangedEventArgs<double> e) { }
     // ---------- 顶栏 ----------
@@ -1134,36 +1158,37 @@ public partial class MainWindow : Window
 
     private void OnPlaylistToggle(object sender, RoutedEventArgs e)
     {
-        // 稳定第一：切换播放列表时窗口宽度同步增减列表宽，视频画面尺寸不变；
-        // 否则画面比例被打乱，周期比例适配会连环收缩窗口到极窄。切换后短暂禁止适配。
-        _suppressFitUntil = DateTime.Now.AddMilliseconds(350);
+        // 容器独立：视频容器与播放列表容器互不影响。隐藏只隐藏列表容器，
+        // 窗口左边缘和视频画面尺寸/位置原样不动，绝不重新计算去黑边、
+        // 绝不周期适配把窗口越点越往右移。显示时恢复隐藏前窗口宽原样。
+        if (_fullscreen || _borderless) return;
         bool show = !_playlistVisible;
-        if (!_fullscreen && !_borderless && WindowState == WindowState.Normal)
+        _suppressFitUntil = DateTime.MaxValue; // 直到换视频/手动拖动前不许比例重算插手
+        if (WindowState == WindowState.Normal)
         {
-            var work = SystemParameters.WorkArea;
-            double minW = show ? 560 : 360;
-            double newW = Math.Clamp(Width + (show ? 231 : -231), minW, Math.Max(minW, work.Width));
-            MinWidth = minW; // 最小尺寸保护：列表显示时窗口不许窄到挤压视频列
-            Width = newW;
-            Left = Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - newW));
+            if (!show)
+            {
+                _playlistWidthBeforeHide = Width;
+                Width = Math.Max(360, Width - 231); // 左边缘不动，只收列表容器那一份宽
+            }
+            else
+            {
+                Width = double.IsNaN(_playlistWidthBeforeHide)
+                    ? Width + 231 : _playlistWidthBeforeHide;
+                _playlistWidthBeforeHide = double.NaN;
+            }
         }
         _playlistVisible = show;
         ApplyPlaylistVisibility();
-        ScheduleRedraw();
-        // 抑制期后按视频比例再适配一次：钳制/换行造成的偏差不残留黑边
-        var fitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
-        fitTimer.Tick += (_, _) => { fitTimer.Stop(); FitWindowToVideo(); };
-        fitTimer.Start();
+        _host.SyncAndRedraw(); // 只同步子窗尺寸（视频没变则不重画），不移动画面
     }
     private void ApplyPlaylistVisibility()
     {
         PlaylistPanel.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         PlaylistColumn.Width = _playlistVisible ? new GridLength(230) : new GridLength(0);
-        // 竖分界线随播放列表一起显隐，隐藏列表时不留一条孤线
         PlaylistDivider.Visibility = _playlistVisible ? Visibility.Visible : Visibility.Collapsed;
         DividerColumn.Width = _playlistVisible ? new GridLength(1) : new GridLength(0);
-        // 顶栏右图标块与播放列表同宽对齐；列表隐藏时自适应，图标永远完整显示
-        TopRightColumn.Width = _playlistVisible ? new GridLength(230) : GridLength.Auto;
+        TopRightColumn.Width = new GridLength(230); // 顶栏右块恒定宽，切换列表不引发布局重算
     }
 
     // 底栏：宽时左组靠左、右组靠右（右端对齐播放列表分界线）同一行；
@@ -1383,6 +1408,8 @@ public partial class MainWindow : Window
         if (msg == 0x0232) // WM_EXITSIZEMOVE：松手后只做一次只缩不涨的残差修正（工具栏换行等）
         {
             _isSizing = false; _hasSizingStart = false;
+            _suppressFitUntil = DateTime.MinValue; // 用户手动拖动后恢复比例适配
+            _playlistWidthBeforeHide = double.NaN;
             Dispatcher.BeginInvoke(DispatcherPriority.Render, () => FitWindowToVideo(anchorTopLeft: true));
             return IntPtr.Zero;
         }
@@ -1542,30 +1569,60 @@ public partial class MainWindow : Window
             SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
     }
 
-    // 全屏：铺满整个显示器（含任务栏区域）并置于所有窗口最上层
+    // 全屏一步到位：视频容器直接铺满置顶，其他容器全部不显示；
+    // 底栏/播放列表是独立覆盖容器，鼠标到最下面/最右边才弹出，
+    // 弹出只覆盖画面、不挤压视频容器、不重新计算比例（卡顿/抽搐根源）。
+    private void SetFullscreenOverlays(bool on)
+    {
+        if (on)
+        {
+            // 底栏覆盖在视频容器底部（同行跨两行），显隐不改变视频高度
+            Grid.SetRow(BottomBar, 0); Grid.SetRowSpan(BottomBar, 2);
+            BottomBar.VerticalAlignment = VerticalAlignment.Bottom;
+            Panel.SetZIndex(BottomBar, 20);
+            // 播放列表覆盖在画面右侧，显隐不改变视频宽度
+            Grid.SetColumn(PlaylistPanel, 0); Grid.SetColumnSpan(PlaylistPanel, 3);
+            PlaylistPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            PlaylistPanel.Width = 230;
+            Panel.SetZIndex(PlaylistPanel, 20);
+        }
+        else
+        {
+            Grid.SetRow(BottomBar, 1); Grid.SetRowSpan(BottomBar, 1);
+            BottomBar.VerticalAlignment = VerticalAlignment.Stretch;
+            Panel.SetZIndex(BottomBar, 0);
+            Grid.SetColumn(PlaylistPanel, 2); Grid.SetColumnSpan(PlaylistPanel, 1);
+            PlaylistPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+            PlaylistPanel.Width = double.NaN;
+            Panel.SetZIndex(PlaylistPanel, 0);
+        }
+    }
+
     private void EnterFullScreenCore(bool borderless)
     {
         _prevState = WindowState;
-        _prevBounds = new Rect(Left, Top, Width, Height);
+        _prevBounds = WindowState == WindowState.Maximized
+            ? RestoreBounds : new Rect(Left, Top, Width, Height);
         _prevTopmost = Topmost;
+        Rect bounds = CurrentMonitorBounds();
+        FreezeRedraw(true); // 批量隐藏容器+改外框一次呈现，一步到位不抽搐
         TopBar.Visibility = Visibility.Collapsed;
+        BottomBar.Visibility = Visibility.Collapsed; // 进全屏底栏立马消失，只剩画面
         PlaylistPanel.Visibility = Visibility.Collapsed;
-        PlaylistColumn.Width = new GridLength(0);
         PlaylistDivider.Visibility = Visibility.Collapsed;
+        PlaylistColumn.Width = new GridLength(0);
         DividerColumn.Width = new GridLength(0);
-        // 全屏/无边框都隐藏底部工具栏和进度条，只显示视频；
-        // 全屏时鼠标移到最底部临时显示，移开自动隐藏
-        BottomBar.Visibility = Visibility.Collapsed; // 进全屏底栏立马消失
+        SetFullscreenOverlays(true);
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
         MinWidth = 0; MinHeight = 0;
         WindowState = WindowState.Normal; // 先退出最大化，才能铺满含任务栏的整屏
-        Rect bounds = CurrentMonitorBounds();
         Left = bounds.Left; Top = bounds.Top; Width = bounds.Width; Height = bounds.Height;
         Topmost = true;
-        Activate();
-        ScheduleRedraw();
+        FreezeRedraw(false);
+        _host.SyncAndRedraw(); // 只同步一次子窗尺寸，不反复重绘
+        Keyboard.Focus(this);
     }
 
     private bool _barPopupOpen; // 倍速/音量面板打开时底栏不消失，面板关了再按鼠标位置即时判定
@@ -1582,6 +1639,8 @@ public partial class MainWindow : Window
 
     private void ExitFullScreenCore()
     {
+        FreezeRedraw(true);
+        SetFullscreenOverlays(false);
         TopBar.Visibility = Visibility.Visible;
         BottomBar.Visibility = Visibility.Visible;
         ApplyPlaylistVisibility();
@@ -1592,7 +1651,8 @@ public partial class MainWindow : Window
         Left = _prevBounds.Left; Top = _prevBounds.Top;
         Width = _prevBounds.Width; Height = _prevBounds.Height;
         WindowState = _prevState;
-        ScheduleRedraw(); // 退出全屏/无边框后同步子窗尺寸重绘，消除黑条/重复画面
+        FreezeRedraw(false);
+        _host.SyncAndRedraw();
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1802,8 +1862,23 @@ public partial class MainWindow : Window
             int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
             if (msg == 0x0200 && _fullscreen)
             {
-                if (y >= _host.ActualHeight - 32) ShowFullscreenBar(); // 移到下方立马弹出
-                else HideFullscreenBar(); // 鼠标拿走立马消失，不延迟
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double mx = x / dpi.DpiScaleX, my = y / dpi.DpiScaleY;
+                if (mx >= _host.ActualWidth - 32)
+                {
+                    PlaylistPanel.Visibility = Visibility.Visible; // 往右边放弹出播放列表容器
+                    HideFullscreenBar();
+                }
+                else if (my >= _host.ActualHeight - 32)
+                {
+                    ShowFullscreenBar(); // 移到最下面底栏整体容器马上弹
+                    PlaylistPanel.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    HideFullscreenBar(); // 鼠标拿走立马消失，不延迟
+                    PlaylistPanel.Visibility = Visibility.Collapsed;
+                }
             }
             switch (msg)
             {
