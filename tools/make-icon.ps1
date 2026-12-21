@@ -1,5 +1,3 @@
-# 按定版图标（Assets/icon.svg：白底蓝灰极简线条 + 蓝色播放三角 + 底部进度条）
-# 绘制 16/32/48/256 多尺寸 PNG 并组装为 .ico，供 exe ApplicationIcon 使用。
 param([Parameter(Mandatory=$true)][string]$Out)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
