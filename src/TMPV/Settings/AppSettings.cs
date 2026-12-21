@@ -32,10 +32,12 @@ public sealed class AppSettings
     public bool PreventSleep { get; set; } = true;
     public bool MediaKeys { get; set; } = true;
     public bool KeyboardPrompt { get; set; } = true;
+    public bool FitWindowToVideo { get; set; } = true; // 画面框比例跟随视频，无多余黑边
 
     // 导出
+    // 默认导出到当前用户桌面（动态取，换电脑/账户自动对应其桌面）
     public string ExportFolder { get; set; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "视频帧");
+        Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
     public string ExportFormat { get; set; } = "PNG";
 
     // 鼠标：动作名
@@ -110,12 +112,23 @@ public sealed class AppSettings
                         s.SettingsVersion = 3;
                         s.Save();
                     }
+                    if (s.SettingsVersion < 4)
+                    {
+                        // 旧默认导出路径是桌面下的「视频帧」子文件夹，迁移到桌面本身
+                        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                        if (string.IsNullOrWhiteSpace(s.ExportFolder) ||
+                            string.Equals(s.ExportFolder.TrimEnd('\\', '/'),
+                                Path.Combine(desktop, "视频帧"), StringComparison.OrdinalIgnoreCase))
+                            s.ExportFolder = desktop;
+                        s.SettingsVersion = 4;
+                        s.Save();
+                    }
                     return s;
                 }
             }
         }
         catch { /* 设置损坏时用默认，不阻塞启动 */ }
-        return new AppSettings { SettingsVersion = 3 };
+        return new AppSettings { SettingsVersion = 4 };
     }
 
     public void Save()
