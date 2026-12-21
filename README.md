@@ -2,17 +2,29 @@
 
 # TMPV
 
-基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。
+<p align="center"><a href="#中文简介"><b>中文</b></a> &nbsp;|&nbsp; <a href="#english-introduction"><b>English</b></a></p>
 
 <p align="center">
-  <img src="https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico" width="32" height="32" alt="抖音图标"> <b>抖音</b> 长按倍速 · 松开恢复
+  <img src="https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico" width="32" height="32" alt="抖音 TikTok 图标"> <b>抖音 TikTok</b> 长按倍速 · 松开恢复
   &nbsp;&nbsp;&nbsp;
-  <img src="https://www.bilibili.com/favicon.ico" width="32" height="32" alt="B站图标"> <b>B站 bilibili</b> 长按倍速 · 松开恢复
+  <img src="https://www.bilibili.com/favicon.ico" width="32" height="32" alt="B站 Bilibili 图标"> <b>B站 Bilibili</b> 长按倍速 · 松开恢复
 </p>
 
-A custom player based on MPV with Douyin/Bilibili-style long-press speed playback controls. Screenshot the current frame to the clipboard with a shortcut and paste it directly. Fast, smooth and responsive. Interface language can be switched between 中文 and English in Settings > Appearance (UTF-8 throughout; subtitle encoding auto-detected).
+## 中文简介
+
+基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。
 
 TMPV 基于 MPV 播放内核，不大改内核，只添加真正需要的功能。实现抖音、B站长按倍速播放控制效果：长按倍速、松开恢复、双击全屏、进度拖动、倍速切换等熟悉的操作方式，搬到本地播放器上。视频画面快捷键截图保存到粘贴板，可以直接粘贴（Ctrl+C 按原始画质复制当前帧），也可导出当前帧保存为图片。还有常规倍速与长按倍速双倍速、A/D 与方向键一致操作、音量扩增到 500、画面缩放拖动旋转、Tab 媒体信息叠加、右侧播放列表和完整设置。界面轻量，流畅第一。
+
+界面语言可在设置 > 外观中切换中文 / English（全程 UTF-8，字幕编码自动识别）。
+
+## English Introduction
+
+A custom player based on MPV that recreates TikTok and Bilibili's long-press speed playback controls. Screenshot the video frame with a shortcut, save it to the clipboard, and paste it directly. Fast, smooth, and responsive.
+
+TMPV is built on the MPV playback engine without major changes to the core, adding only the features that are truly needed. It recreates TikTok and Bilibili's long-press speed playback controls: long-press for speed playback, release to restore, double-click for fullscreen, drag to seek, switch playback speed, and other familiar controls, brought to a local player. Screenshot the video frame with a shortcut, save it to the clipboard, and paste it directly (Ctrl+C copies the current frame at its original quality), or export the current frame as an image. It also includes dual regular and long-press playback speeds, A/D keys that work exactly like the arrow keys, volume boost up to 500, picture zoom, drag and rotation, a Tab media-info overlay, a playlist on the right, and complete settings. Lightweight interface, smoothness first.
+
+Interface language can be switched between 中文 and English in Settings > Appearance (UTF-8 throughout; subtitle encoding auto-detected).
 
 ## 技术路线
 
