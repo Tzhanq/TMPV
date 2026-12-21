@@ -31,6 +31,7 @@ public sealed class SettingsWindow : Window
         SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(this); // 标题栏/边框跟黑白主题，不许白标题栏
+        ThemeHelper.HideWindowIcon(this); // 所有窗口不放图标
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -405,6 +406,7 @@ public sealed class SettingsWindow : Window
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
         ThemeHelper.ApplyToWindow(win);
+        ThemeHelper.HideWindowIcon(win);
         win.Content = new TextBlock { Text = L.English ? $"Press a new key for \"{L.T(action)}\"..." : $"为「{action}」按下新按键…", FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         win.PreviewKeyDown += (_, e) =>
@@ -430,6 +432,7 @@ public sealed class SettingsWindow : Window
         Row("左键双击", Combo(clickActions, _s.MouseLeftDouble, v => _s.MouseLeftDouble = v));
         Row("右键单击", Combo(clickActions, _s.MouseRightClick, v => _s.MouseRightClick = v));
         Row("右键双击", Combo(clickActions, _s.MouseRightDouble, v => _s.MouseRightDouble = v));
+        Row("中键单击", Combo(clickActions, _s.MouseMiddleClick, v => _s.MouseMiddleClick = v));
         Group("鼠标侧键");
         Row("后侧键", Combo(clickActions, _s.MouseSideBack, v => _s.MouseSideBack = v));
         Row("前侧键", Combo(clickActions, _s.MouseSideForward, v => _s.MouseSideForward = v));
@@ -493,7 +496,7 @@ public sealed class SettingsWindow : Window
         try
         {
             using var stream = System.Reflection.Assembly.GetExecutingAssembly()
-                .GetManifestResourceStream("TMPV.Assets.app.ico.b64");
+                .GetManifestResourceStream("TMPV.Assets.icon-hd.png.b64");
             if (stream != null)
             {
                 string b64 = new StreamReader(stream).ReadToEnd().Trim();
@@ -502,7 +505,7 @@ public sealed class SettingsWindow : Window
                 img.CacheOption = BitmapCacheOption.OnLoad;
                 img.StreamSource = new MemoryStream(Convert.FromBase64String(b64));
                 img.EndInit();
-                _content.Children.Add(new Image { Source = img, Width = 72, Height = 72,
+                _content.Children.Add(new Image { Source = img, Width = 96, Height = 96,
                     HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 4) });
             }
         }
