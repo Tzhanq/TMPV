@@ -149,7 +149,8 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
             System.Windows.Interop.HwndSource.FromHwnd(
                 new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(MaximizeHook);
-        BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏时鼠标在底部栏上保持显示
+        BottomBar.MouseMove += (_, _) => ShowFullscreenBar(); // 全屏鼠标在底栏上保持显示
+        BottomBar.MouseLeave += (_, _) => HideFullscreenBar(); // 鼠标拿走立马消失，不延迟等待
         Closing += OnClosing;
         TopBar.MouseLeftButtonDown += (_, e) =>
         {
@@ -765,6 +766,8 @@ public partial class MainWindow : Window
         if (_speedPopup?.IsOpen == true) { _speedPopup.IsOpen = false; return; }
         if ((DateTime.Now - _speedPopupClosedAt).TotalMilliseconds < 250) return;
         var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
+        popup.Opened += (_, _) => _barPopupOpen = true;
+        popup.Closed += (_, _) => _barPopupOpen = false;
         _speedPanelButtons.Clear();
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
@@ -850,6 +853,8 @@ public partial class MainWindow : Window
         if (_volumePopup?.IsOpen == true) { _volumePopup.IsOpen = false; return; }
         if ((DateTime.Now - _volumePopupClosedAt).TotalMilliseconds < 250) return;
         var popup = new Popup { PlacementTarget = BtnVolume, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
+        popup.Opened += (_, _) => _barPopupOpen = true;
+        popup.Closed += (_, _) => _barPopupOpen = false;
         var number = new TextBlock { Text = ((int)_mpv.GetDouble("volume")).ToString(),
             FontSize = 15, FontWeight = FontWeights.Bold,
             HorizontalAlignment = HorizontalAlignment.Center };
@@ -1550,8 +1555,7 @@ public partial class MainWindow : Window
         DividerColumn.Width = new GridLength(0);
         // 全屏/无边框都隐藏底部工具栏和进度条，只显示视频；
         // 全屏时鼠标移到最底部临时显示，移开自动隐藏
-        BottomBar.Visibility = Visibility.Collapsed;
-        _fsBarTimer?.Stop();
+        BottomBar.Visibility = Visibility.Collapsed; // 进全屏底栏立马消失
         var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
         if (chrome != null) chrome.ResizeBorderThickness = new Thickness(0);
         ResizeMode = ResizeMode.NoResize;
@@ -1564,25 +1568,20 @@ public partial class MainWindow : Window
         ScheduleRedraw();
     }
 
-    private DispatcherTimer? _fsBarTimer;
+    private bool _barPopupOpen; // 倍速/音量面板打开时底栏不消失，面板关了再按鼠标位置即时判定
     private void ShowFullscreenBar()
     {
         if (!_fullscreen) return;
-        BottomBar.Visibility = Visibility.Visible;
-        _fsBarTimer?.Stop();
-        _fsBarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
-        _fsBarTimer.Tick += (_, _) =>
-        {
-            _fsBarTimer.Stop();
-            if (_fullscreen && !BottomBar.IsMouseOver)
-                BottomBar.Visibility = Visibility.Collapsed;
-        };
-        _fsBarTimer.Start();
+        BottomBar.Visibility = Visibility.Visible; // 移到下方立马弹出，无延迟无动画
+    }
+    private void HideFullscreenBar()
+    {
+        if (!_fullscreen || _barPopupOpen) return;
+        BottomBar.Visibility = Visibility.Collapsed; // 鼠标拿走立马消失，不等定时器
     }
 
     private void ExitFullScreenCore()
     {
-        _fsBarTimer?.Stop();
         TopBar.Visibility = Visibility.Visible;
         BottomBar.Visibility = Visibility.Visible;
         ApplyPlaylistVisibility();
@@ -1801,8 +1800,11 @@ public partial class MainWindow : Window
         {
             int x = (short)(lParam.ToInt64() & 0xFFFF);
             int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
-            if (msg == 0x0200 && _fullscreen && y > _host.ActualHeight - 110)
-                ShowFullscreenBar(); // 全屏鼠标移到最底部唤出工具栏/进度条
+            if (msg == 0x0200 && _fullscreen)
+            {
+                if (y >= _host.ActualHeight - 32) ShowFullscreenBar(); // 移到下方立马弹出
+                else HideFullscreenBar(); // 鼠标拿走立马消失，不延迟
+            }
             switch (msg)
             {
                 case 0x0201: // 左键按下：开始拖动判定
