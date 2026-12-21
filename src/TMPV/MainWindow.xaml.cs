@@ -352,7 +352,8 @@ public partial class MainWindow : Window
     private bool _rightMenuOpen, _rightSecondPress;
     private WindowState _lastWindowState = WindowState.Normal;
     private DispatcherTimer? _redrawTimer;
-    private double _thumbCenterX;
+    private double _thumbCenterX; // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
+    private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
     [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
     // 双击判定收紧：不超过系统设置且上限 250ms，位移 4px，避免两次单击误触发
     private static int DoubleClickMs => (int)Math.Clamp(GetDoubleClickTime(), 200, 250);
@@ -361,6 +362,21 @@ public partial class MainWindow : Window
     private static extern uint SetThreadExecutionState(uint flags);
 
     private static readonly string[] PlayModes = { "顺序播放", "列表循环", "单曲循环", "播完暂停" };
+    // 动态 Freezable 一律新建后立即冻结再共用/赋值；已冻结对象绝不修改，
+    // 主题/透明度变化时新建替换，避免「不是此 Freezable 的上下文」报错。
+    private static Geometry FrozenGeometry(string data)
+    {
+        var g = Geometry.Parse(data);
+        if (g.CanFreeze) g.Freeze();
+        return g;
+    }
+    private static SolidColorBrush FrozenBrush(Color color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
+    }
+
     private static string PlayModeGeometry(string mode) => mode switch
     {
         "顺序播放" => "M4,6 L14,6 M11,3 L14,6 L11,9 M4,12 L14,12 M11,9 L14,12 L11,15 M4,18 L14,18 M11,15 L14,18 L11,21",
@@ -370,7 +386,7 @@ public partial class MainWindow : Window
     };
     private void UpdatePlayModeIcon()
     {
-        PlayModeIcon.Data = Geometry.Parse(PlayModeGeometry(_s.PlayMode));
+        PlayModeIcon.Data = FrozenGeometry(PlayModeGeometry(_s.PlayMode));
         BtnPlayMode.ToolTip = L.Prompt($"播放模式：{_s.PlayMode} R").Replace(_s.PlayMode, L.T(_s.PlayMode));
     }
     private void SetPlayMode(string mode)
@@ -421,21 +437,18 @@ public partial class MainWindow : Window
             else if (_lastWindowState == WindowState.Minimized || WindowState != WindowState.Minimized)
                 ScheduleRedraw();
             _lastWindowState = WindowState;
-            MaxIcon.Data = Geometry.Parse(
+            MaxIcon.Data = FrozenGeometry(
             WindowState == WindowState.Maximized
                 ? "M8,8 L20,8 L20,20 L8,20 Z M4,16 L4,4 L16,4"
                 : "M5,5 L19,5 L19,19 L5,19 Z");
         };
         Activated += (_, _) => _host.SyncAndRedraw(); // 激活只同步尺寸，尺寸没变不重画，不闪
         SizeChanged += (_, _) => ScheduleRedraw();
-        // 缩略图预览：自定义定位，正中心对准鼠标 x，固定在进度条上方，钳制在进度条范围内
-        ThumbPopup.CustomPopupPlacementCallback = (popupSize, targetSize, _) =>
-        {
-            double left = Math.Clamp(_thumbCenterX - popupSize.Width / 2, 0,
-                Math.Max(0, targetSize.Width - popupSize.Width));
-            return new[] { new CustomPopupPlacement(
-                new Point(left, -popupSize.Height - 6), PopupPrimaryAxis.Horizontal) };
-        };
+        // 缩略图预览：回调只给原点，实际位置由 PositionThumbPreview 用
+        // HorizontalOffset/VerticalOffset 直接设定，每次鼠标移动都精确跟随，
+        // 不靠微小偏移增减去触发重定位（旧做法会跟不准鼠标尖）。
+        ThumbPopup.CustomPopupPlacementCallback = (_, _, _) =>
+            new[] { new CustomPopupPlacement(new Point(0, 0), PopupPrimaryAxis.Horizontal) };
         _timer.Tick += (_, _) => RefreshUi();
         _mpv.FileLoaded += _ => Dispatcher.BeginInvoke(OnFileLoaded);
         _mpv.PlaybackError += msg => Dispatcher.BeginInvoke(() => { _loadingPath = null; _loadTimer?.Stop(); ShowState("无法播放此文件", msg); });
@@ -734,7 +747,7 @@ public partial class MainWindow : Window
         if (_lastPaused != paused)
         {
             _lastPaused = paused;
-            PlayIcon.Data = Geometry.Parse(paused
+            PlayIcon.Data = FrozenGeometry(paused
                 ? "M8,5 L19,12 L8,19 Z"
                 : "M7,5 L10,5 L10,19 L7,19 Z M14,5 L17,5 L17,19 L14,19 Z");
         }
@@ -865,7 +878,7 @@ public partial class MainWindow : Window
             {
                 Width = 16, Height = 16, Stretch = Stretch.Uniform, StrokeThickness = 1.8,
                 StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round, Data = Geometry.Parse(iconGeometry),
+                StrokeEndLineCap = PenLineCap.Round, Data = FrozenGeometry(iconGeometry),
             };
             icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextBrush");
             item.Icon = icon;
@@ -973,13 +986,18 @@ public partial class MainWindow : Window
         foreach (double v in values)
         {
             var btn = new Button { Content = $"{v:0.00}×" + (Math.Abs(v - current) < 0.001 ? "  ✓" : ""),
-                HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 2, 0, 2),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 2),
                 Style = (Style)Application.Current.FindResource("VisibleButton") };
             double captured = v;
             btn.Click += (_, _) => pick(captured);
             panel.Children.Add(btn);
         }
-        var custom = new TextBox { Text = current.ToString("0.0"), Margin = new Thickness(0, 6, 0, 0) };
+        // 自定义输入框与上面选项同宽居中对齐，数字在框内居中，两列一致
+        var custom = new TextBox { Text = current.ToString("0.0"), Margin = new Thickness(0, 6, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center };
         custom.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter && double.TryParse(custom.Text, out double v) && v > 0)
@@ -1011,7 +1029,7 @@ public partial class MainWindow : Window
             Width = 16, Height = 16, Stretch = Stretch.Uniform, Margin = new Thickness(0, 6, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
             StrokeThickness = 1.7,
-            Data = Geometry.Parse("M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"),
+            Data = FrozenGeometry("M4,10 L8,10 L14,5 L14,19 L8,14 L4,14 Z M17,9 A4.5,4.5 0 0 1 17,15"),
         };
         speaker.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextBrush");
         panel.Children.Add(speaker);
@@ -1062,21 +1080,21 @@ public partial class MainWindow : Window
         string ab = _abA.HasValue && _abB.HasValue
             ? $"  AB {FormatTime(_abA.Value)}-{FormatTime(_abB.Value)}" : "";
         ThumbTime.Text = FormatTime(time) + ab;
-        // 正中心对准鼠标 x；上下固定一条水平线在进度条上方不遮挡；两端钳制不跑出窗口
+        // 鼠标尖 x 即缩略图中心点（四角对角线交点）所在的垂直线
         _thumbCenterX = Math.Clamp(x, 0, Progress.ActualWidth);
-        if (ThumbPopup.IsOpen)
-        {
-            // 已打开时强制按新中心重新定位
-            ThumbPopup.HorizontalOffset += 0.001;
-            ThumbPopup.HorizontalOffset -= 0.001;
-        }
-        else ThumbPopup.IsOpen = true;
+        if (!ThumbPopup.IsOpen) ThumbPopup.IsOpen = true;
+        PositionThumbPreview();
 
         int bucket = Math.Clamp((int)(ratio * ThumbBuckets), 0, ThumbBuckets - 1);
         _thumbHoverBucket = bucket;
         lock (_thumbLock)
         {
-            if (_thumbCache.TryGetValue(bucket, out var cached)) { ThumbImage.Source = cached.PixelWidth > 0 ? cached : null; return; }
+            if (_thumbCache.TryGetValue(bucket, out var cached))
+            {
+                ThumbImage.Source = cached.PixelWidth > 0 ? cached : null;
+                PositionThumbPreview(); // 图高可能变化，底边仍固定在进度条上方同一行
+                return;
+            }
         }
         // 磁盘缓存命中直接秒显；未命中优先插队生成（无防抖）
         string file = _playlist[_currentIndex].Path;
@@ -1085,10 +1103,26 @@ public partial class MainWindow : Window
         {
             lock (_thumbLock) _thumbCache[bucket] = disk;
             ThumbImage.Source = disk;
+            PositionThumbPreview();
             return;
         }
         _thumbPriority = bucket;
         StartThumbPregeneration();
+    }
+
+    // 缩略图中心点与鼠标尖同一垂直线：预览框宽固定 170，图居中，
+    // 故框左 = 鼠标尖 x - 85，中心点正对鼠标尖；仅在进度条两端
+    // 为不出窗口而钳制。垂直固定：框底边恒在进度条上方 6px 同一行，
+    // 图高变化时按实测高度重算，底边不漂移。
+    private void PositionThumbPreview()
+    {
+        if (!ThumbPopup.IsOpen || Progress.ActualWidth <= 0) return;
+        ThumbPreview.Measure(new Size(ThumbPreviewWidth, double.PositiveInfinity));
+        double height = ThumbPreview.DesiredSize.Height;
+        double left = Math.Clamp(_thumbCenterX - ThumbPreviewWidth / 2, 0,
+            Math.Max(0, Progress.ActualWidth - ThumbPreviewWidth));
+        ThumbPopup.HorizontalOffset = left;
+        ThumbPopup.VerticalOffset = -height - 6;
     }
 
     private void OnProgressLeave(object sender, MouseEventArgs e)
@@ -1171,7 +1205,10 @@ public partial class MainWindow : Window
                             Dispatcher.BeginInvoke(() =>
                             {
                                 if (ThumbPopup.IsOpen && bucket == _thumbHoverBucket)
+                                {
                                     ThumbImage.Source = img; // img 已 Freeze，可跨线程
+                                    PositionThumbPreview(); // 图高变化后底边仍固定同一行
+                                }
                             });
                     }
                     else
@@ -1320,21 +1357,21 @@ public partial class MainWindow : Window
         bool dark = ThemeHelper.IsDark(_s);
         var res = Application.Current.Resources;
         byte frameA = (byte)Math.Round(Math.Clamp(_s.FrameOpacity, 0.2, 1.0) * 255); // 边框透明度，视频不受影响
-        SolidColorBrush Frame(Color c) { var b = new SolidColorBrush(Color.FromArgb(frameA, c.R, c.G, c.B)); b.Freeze(); return b; }
+        SolidColorBrush Frame(Color c) => FrozenBrush(Color.FromArgb(frameA, c.R, c.G, c.B)); // 透明度变化新建冻结刷子替换，绝不改已冻结对象
         // 白天主题：苹果官网式白色+白灰（白面板、#F5F5F7 灰底、灰边框、黑字）；夜晚全黑白字不变
         res["BgBrush"] = Frame(dark ? Color.FromRgb(0x10, 0x11, 0x16) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         res["PanelBrush"] = Frame(dark ? Color.FromRgb(0x17, 0x18, 0x1D) : Colors.White);
-        { var _b = new SolidColorBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF)); _b.Freeze(); res["VideoBgBrush"] = _b; }
-        { var _b = new SolidColorBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F)); _b.Freeze(); res["TextBrush"] = _b; }
-        { var _b = new SolidColorBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73)); _b.Freeze(); res["MutedBrush"] = _b; }
+        res["VideoBgBrush"] = FrozenBrush(dark ? Colors.Black : Color.FromRgb(0xED, 0xED, 0xEF));
+        res["TextBrush"] = FrozenBrush(dark ? Color.FromRgb(0xE8, 0xE8, 0xEA) : Color.FromRgb(0x1D, 0x1D, 0x1F));
+        res["MutedBrush"] = FrozenBrush(dark ? Color.FromRgb(0x9A, 0x9B, 0xA1) : Color.FromRgb(0x6E, 0x6E, 0x73));
         res["BorderBrush"] = Frame(dark ? Color.FromRgb(0x26, 0x27, 0x2C) : Color.FromRgb(0xD2, 0xD2, 0xD7));
         res["PanelBrush2"] = Frame(dark ? Color.FromRgb(0x1E, 0x1F, 0x24) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         res["HoverBrush"] = Frame(dark ? Color.FromRgb(0x2A, 0x2B, 0x31) : Color.FromRgb(0xE8, 0xE8, 0xED));
-        ThemeIcon.Data = Geometry.Parse(dark
+        ThemeIcon.Data = FrozenGeometry(dark
             ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
             : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
-        try { var _ab = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); _ab.Freeze(); res["AccentBrush"] = _ab; }
-        catch { /* 颜色无效时保留默认蓝 */ }
+        try { res["AccentBrush"] = FrozenBrush((Color)ColorConverter.ConvertFromString(_s.AccentColor)); }
+        catch { res["AccentBrush"] = FrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6)); } // 无效时也用新建冻结默认蓝，不留未冻结旧刷子
         _host.SetColors(((SolidColorBrush)res["VideoBgBrush"]).Color,
             ((SolidColorBrush)res["TextBrush"]).Color,
             ((SolidColorBrush)res["MutedBrush"]).Color,
@@ -1354,7 +1391,7 @@ public partial class MainWindow : Window
                 var ib = new ImageBrush(img) { Stretch = Stretch.UniformToFill }; ib.Freeze();
                 RootGrid.Background = ib;
                 var panel = ((SolidColorBrush)res["PanelBrush"]).Color;
-                { var _pb = new SolidColorBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B)); _pb.Freeze(); res["PanelBrush"] = _pb; }
+                res["PanelBrush"] = FrozenBrush(Color.FromArgb((byte)(0xD9 * frameA / 255), panel.R, panel.G, panel.B));
             }
             catch { RootGrid.Background = null; }
         }

@@ -107,8 +107,17 @@ internal static class ThemeHelper
                 var decoder = BitmapDecoder.Create(
                     new System.IO.MemoryStream(Convert.FromBase64String(b64)),
                     BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-                _appIcon = decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
-                if (_appIcon is System.Windows.Freezable fr && fr.CanFreeze) fr.Freeze(); // 多窗口共用必须冻结
+                var frame = decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+                if (frame != null)
+                {
+                    // 多窗口共用必须冻结；原帧不能冻结时克隆一份冻结，绝不共用未冻结对象
+                    if (!frame.IsFrozen)
+                    {
+                        if (frame.CanFreeze) frame.Freeze();
+                        else { var clone = frame.Clone(); clone.Freeze(); frame = clone; }
+                    }
+                    _appIcon = frame;
+                }
             }
             catch { /* 图标读不到不阻塞 */ }
             return _appIcon;

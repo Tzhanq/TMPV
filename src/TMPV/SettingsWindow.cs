@@ -278,9 +278,10 @@ public sealed class SettingsWindow : Window
         foreach (string hex in new[] { "#3B82F6", "#F97316", "#22C55E", "#A855F7", "#EF4444", "#14B8A6", "#EC4899" })
         {
             string captured = hex;
+            var swatchBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            swatchBrush.Freeze(); // 色块刷子冻结，页面重建/跨上下文共用安全
             var swatch = new Button { Width = 24, Height = 24, Margin = new Thickness(0, 0, 8, 0),
-                Padding = new Thickness(0),
-                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)) };
+                Padding = new Thickness(0), Background = swatchBrush };
             swatch.Click += (_, _) => { _s.AccentColor = captured; _s.Save(); _main.ApplyTheme(); };
             colors.Children.Add(swatch);
         }
