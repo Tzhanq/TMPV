@@ -23,6 +23,7 @@ public sealed class SettingsWindow : Window
     {
         _main = main;
         Title = "TMPV 设置";
+        Icon = IconHelper.Create();
         Width = 780; Height = 560;                 // 固定大小，六页同尺寸
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -376,7 +377,7 @@ public sealed class SettingsWindow : Window
 
     private void RecordBinding(string action, string? replace)
     {
-        var win = new Window { Title = "录制快捷键", Width = 320, Height = 140, Owner = this,
+        var win = new Window { Title = "录制快捷键", Width = 320, Height = 140, Owner = this, Icon = IconHelper.Create(),
             WindowStartupLocation = WindowStartupLocation.CenterOwner };
         win.SetResourceReference(Window.BackgroundProperty, "PanelBrush");
         win.SetResourceReference(Window.ForegroundProperty, "TextBrush");
@@ -463,10 +464,14 @@ public sealed class SettingsWindow : Window
 
     private void BuildAbout()
     {
-        Group("TMPV");
-        Row("版本", new TextBlock { Text = "1.0" });
-        Row("说明", new TextBlock { Text = "基于 MPV 的定制播放器", TextWrapping = TextWrapping.Wrap });
+        var icon = new Image { Source = IconHelper.Create(), Width = 72, Height = 72,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 10) };
+        _content.Children.Add(icon);
+        var title = new TextBlock { Text = "TMPV · 版本 1.0 · 基于 MPV 的定制播放器",
+            FontWeight = FontWeights.Bold, FontSize = 15, TextWrapping = TextWrapping.Wrap };
+        _content.Children.Add(title);
         Note("实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
+        Note("基于 MPV 的定制播放器，实现抖音、B站播放控制效果，视频画面快捷键截图保存到粘贴板、可以直接粘贴，快、流畅、迅速。");
     }
 }
 
