@@ -1,0 +1,381 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+using TMPV.Settings;
+
+namespace TMPV;
+
+/// <summary>设置：六页固定大小，右边滚动条，开关两列，快捷键多小框。</summary>
+public sealed class SettingsWindow : Window
+{
+    private readonly AppSettings _s = App.Settings;
+    private readonly MainWindow _main;
+    private readonly StackPanel _content = new() { Margin = new Thickness(16, 6, 16, 14) };
+    private readonly List<Button> _navButtons = new();
+    private string _page = "外观";
+
+    public SettingsWindow(MainWindow main)
+    {
+        _main = main;
+        Title = "TMPV 设置";
+        Width = 780; Height = 560;                 // 固定大小，六页同尺寸
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Background = (Brush)Application.Current.Resources["PanelBrush"];
+        Foreground = (Brush)Application.Current.Resources["TextBrush"];
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var nav = new StackPanel { Margin = new Thickness(8, 12, 8, 8) };
+        foreach (string page in new[] { "外观", "播放", "快捷键", "鼠标", "导出", "关于" })
+        {
+            string captured = page;
+            var btn = new Button { Content = page, HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 4) };
+            btn.Click += (_, _) => ShowPage(captured);
+            _navButtons.Add(btn);
+            nav.Children.Add(btn);
+        }
+        body.Children.Add(nav);
+
+        var scroll = new ScrollViewer
+        {
+            Content = _content,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, // 放不下右边滚动
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        Grid.SetColumn(scroll, 1);
+        body.Children.Add(scroll);
+        root.Children.Add(body);
+
+        var footer = new StackPanel { Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12) };
+        var restore = new Button { Content = "恢复默认", Padding = new Thickness(14, 6, 14, 6) };
+        restore.Click += (_, _) =>
+        {
+            _s.Shortcuts = AppSettings.DefaultShortcuts();
+            ShowPage(_page);
+        };
+        var cancel = new Button { Content = "取消", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0) };
+        cancel.Click += (_, _) => Close();
+        var save = new Button { Content = "保存", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
+            Background = (Brush)Application.Current.Resources["AccentBrush"], Foreground = Brushes.White };
+        save.Click += (_, _) => { _s.Save(); _main.ApplyTheme(); Close(); };
+        footer.Children.Add(restore); footer.Children.Add(cancel); footer.Children.Add(save);
+        Grid.SetRow(footer, 1);
+        root.Children.Add(footer);
+        Content = root;
+        ShowPage("外观");
+    }
+
+    private void ShowPage(string page)
+    {
+        _page = page;
+        foreach (var b in _navButtons)
+            b.Background = (string)b.Content == page
+                ? new SolidColorBrush(Color.FromRgb(0x1D, 0x2A, 0x3D)) : Brushes.Transparent;
+        _content.Children.Clear();
+        switch (page)
+        {
+            case "外观": BuildAppearance(); break;
+            case "播放": BuildPlayback(); break;
+            case "快捷键": BuildShortcuts(); break;
+            case "鼠标": BuildMouse(); break;
+            case "导出": BuildExport(); break;
+            case "关于": BuildAbout(); break;
+        }
+    }
+
+    private void Group(string title) => _content.Children.Add(new TextBlock
+    {
+        Text = title, FontWeight = FontWeights.Bold,
+        Foreground = (Brush)Application.Current.Resources["AccentBrush"],
+        Margin = new Thickness(0, 14, 0, 6),
+    });
+
+    private void Note(string text) => _content.Children.Add(new TextBlock
+    {
+        Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 11,
+        Foreground = (Brush)Application.Current.Resources["MutedBrush"],
+        Margin = new Thickness(0, 8, 0, 0),
+    });
+
+    private void Row(string label, UIElement control)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(control, 1);
+        grid.Children.Add(control);
+        _content.Children.Add(grid);
+    }
+
+    private ComboBox Combo(string[] options, string current, Action<string> onChange)
+    {
+        var combo = new ComboBox { ItemsSource = options, SelectedItem = current, MinWidth = 180 };
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is string v) { onChange(v); _s.Save(); }
+        };
+        return combo;
+    }
+
+    private CheckBox Toggle(bool value, Action<bool> onChange) => new()
+    {
+        IsChecked = value,
+        VerticalAlignment = VerticalAlignment.Center,
+    }.Also(cb => cb.Click += (_, _) => { onChange(cb.IsChecked == true); _s.Save(); });
+
+    private void BuildAppearance()
+    {
+        Group("主题");
+        Row("主题模式", Combo(new[] { "白天", "夜晚", "跟随系统" }, _s.ThemeMode,
+            v => { _s.ThemeMode = v; _main.ApplyTheme(); }));
+        var colors = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (string hex in new[] { "#3B82F6", "#F97316", "#22C55E", "#A855F7", "#EF4444", "#14B8A6", "#EC4899" })
+        {
+            string captured = hex;
+            var swatch = new Button { Width = 24, Height = 24, Margin = new Thickness(0, 0, 8, 0),
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)) };
+            swatch.Click += (_, _) => { _s.AccentColor = captured; _s.Save(); _main.ApplyTheme(); };
+            colors.Children.Add(swatch);
+        }
+        var custom = new TextBox { Text = _s.AccentColor, Width = 86, ToolTip = "自定义颜色，如 #3B82F6，回车应用" };
+        custom.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            try
+            {
+                _ = (Color)ColorConverter.ConvertFromString(custom.Text);
+                _s.AccentColor = custom.Text; _s.Save(); _main.ApplyTheme();
+            }
+            catch { custom.Text = _s.AccentColor; }
+        };
+        colors.Children.Add(custom);
+        Row("主题颜色", colors);
+
+        Group("背景图片（皮肤）");
+        var bgRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var pick = new Button { Content = "选择图片", Margin = new Thickness(0, 0, 8, 0) };
+        pick.Click += (_, _) =>
+        {
+            var dlg = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png;*.bmp;*.webp" };
+            if (dlg.ShowDialog() == true)
+            {
+                _s.BackgroundImage = dlg.FileName; _s.Save(); _main.ApplyTheme();
+            }
+        };
+        var clear = new Button { Content = "清除背景" };
+        clear.Click += (_, _) => { _s.BackgroundImage = ""; _s.Save(); _main.ApplyTheme(); };
+        bgRow.Children.Add(pick); bgRow.Children.Add(clear);
+        Row("背景图片", bgRow);
+        Note("注：背景图片文件过大可能影响界面流畅度，建议选用尺寸适中的图片。清除背景图片后将恢复纯色主题，运行速度最佳。");
+
+        Group("界面与窗口");
+        Row("UI 样式", Combo(new[] { "Win11圆角", "Win10方角" }, _s.UiStyle,
+            v => { _s.UiStyle = v; _main.ApplyTheme(); }));
+        Row("窗口位置", Combo(new[] { "绝对居中", "恢复上次位置" }, _s.WindowPosition,
+            v => _s.WindowPosition = v));
+    }
+
+    private TextBox NumberBox(double value, Action<double> onChange)
+    {
+        var box = new TextBox { Text = value.ToString("0.##"), Width = 90 };
+        box.LostFocus += (_, _) =>
+        {
+            if (double.TryParse(box.Text, out double v)) { onChange(v); _s.Save(); }
+        };
+        return box;
+    }
+
+    private void BuildPlayback()
+    {
+        Group("倍速");
+        Row("常规倍速", NumberBox(_s.RegularSpeed, v => _s.RegularSpeed = v));
+        Row("长按倍速", NumberBox(_s.LongPressSpeed, v => _s.LongPressSpeed = v));
+        Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v));
+        Group("播放方式");
+        Row("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "随机播放" }, _s.PlayMode,
+            v => _s.PlayMode = v));
+        Row("打开方式", Combo(new[] { "单个窗口", "多个窗口" }, _s.OpenMode, v => _s.OpenMode = v));
+        var devices = new List<string> { "auto" };
+        var json = _main.Player.GetJson("audio-device-list");
+        if (json != null)
+            foreach (var d in json.Value.EnumerateArray())
+                if (d.TryGetProperty("name", out var n) && n.GetString() is { } name) devices.Add(name);
+        Row("音频输出设备", Combo(devices.ToArray(), _s.AudioDevice,
+            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }));
+
+        Group("记录与提示");
+        // 开关两列，节约空间
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var toggles = new (string Label, bool Value, Action<bool> Set)[]
+        {
+            ("记住位置续播", _s.ResumePosition, v => _s.ResumePosition = v),
+            ("最近播放列表", _s.RecentEnabled, v => _s.RecentEnabled = v),
+            ("记住音量与倍速", _s.RememberVolumeSpeed, v => _s.RememberVolumeSpeed = v),
+            ("同名字幕自动加载", _s.SameNameSubtitle, v => _s.SameNameSubtitle = v),
+            ("播放时防止休眠", _s.PreventSleep, v => _s.PreventSleep = v),
+            ("键盘媒体键", _s.MediaKeys, v => _s.MediaKeys = v),
+            ("键盘行为提示", _s.KeyboardPrompt, v => _s.KeyboardPrompt = v),
+        };
+        for (int i = 0; i < toggles.Length; i++)
+        {
+            int row = i / 2, col = i % 2;
+            while (grid.RowDefinitions.Count <= row)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var item = new Grid { Margin = new Thickness(0, 6, 24, 6) };
+            item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            item.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            item.Children.Add(new TextBlock { Text = toggles[i].Label, VerticalAlignment = VerticalAlignment.Center });
+            var toggle = Toggle(toggles[i].Value, toggles[i].Set);
+            Grid.SetColumn(toggle, 1);
+            item.Children.Add(toggle);
+            Grid.SetRow(item, row); Grid.SetColumn(item, col);
+            grid.Children.Add(item);
+        }
+        _content.Children.Add(grid);
+
+        Group("系统");
+        var assoc = new Button { Content = "设为默认播放器", HorizontalAlignment = HorizontalAlignment.Left };
+        assoc.Click += (_, _) => Process.Start(new ProcessStartInfo("ms-settings:defaultapps")
+            { UseShellExecute = true });
+        Row("文件关联", assoc);
+        Note("注：点击后将打开 Windows「默认应用」页面，由用户完成最后一步确认。");
+    }
+
+    private void BuildShortcuts()
+    {
+        // 两列，字号缩小；一个功能多个小框，冲突飘红
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var actions = _s.Shortcuts.Keys.ToList();
+        var counts = _s.Shortcuts.Values.SelectMany(v => v)
+            .GroupBy(b => b).ToDictionary(g => g.Key, g => g.Count());
+        for (int i = 0; i < actions.Count; i++)
+        {
+            int row = i / 2, col = i % 2;
+            while (grid.RowDefinitions.Count <= row)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            string action = actions[i];
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 16, 4) };
+            item.Children.Add(new TextBlock { Text = action, Width = 92, FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center });
+            foreach (string binding in _s.Shortcuts[action].ToList())
+            {
+                string captured = binding;
+                bool conflict = counts.GetValueOrDefault(binding) > 1;
+                var chip = new Button { Content = binding + " ✕", FontSize = 11,
+                    Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(7, 3, 7, 3),
+                    BorderBrush = conflict ? Brushes.Red : Brushes.Gray, BorderThickness = new Thickness(1),
+                    Foreground = conflict ? Brushes.Red : (Brush)Application.Current.Resources["TextBrush"],
+                    ToolTip = conflict ? "快捷键冲突，可自行修改或保留" : "点击重新录制，✕ 删除此绑定" };
+                chip.Click += (_, _) => RecordBinding(action, captured);
+                chip.MouseRightButtonUp += (_, _) =>
+                {
+                    _s.Shortcuts[action].Remove(captured);
+                    _s.Save(); ShowPage("快捷键");
+                };
+                item.Children.Add(chip);
+            }
+            var add = new Button { Content = "+添加", FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["AccentBrush"] };
+            add.Click += (_, _) => RecordBinding(action, null);
+            item.Children.Add(add);
+            Grid.SetRow(item, row); Grid.SetColumn(item, col);
+            grid.Children.Add(item);
+        }
+        _content.Children.Add(grid);
+        Note("注：快捷键仅在 TMPV 窗口内生效。单键单独触发；组合键须同时按下；多个小框任意一个单独触发。冲突项标红提示，可自行修改或保留。右键小框删除该绑定。");
+    }
+
+    private void RecordBinding(string action, string? replace)
+    {
+        var win = new Window { Title = "录制快捷键", Width = 320, Height = 140, Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)Application.Current.Resources["PanelBrush"],
+            Foreground = (Brush)Application.Current.Resources["TextBrush"] };
+        win.Content = new TextBlock { Text = $"为「{action}」按下新按键…", FontSize = 15,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        win.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
+                or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin) return;
+            string binding = _main.BindingOf(e.Key, Keyboard.Modifiers);
+            if (replace != null) _s.Shortcuts[action].Remove(replace);
+            if (!_s.Shortcuts[action].Contains(binding)) _s.Shortcuts[action].Add(binding);
+            _s.Save();
+            win.Close();
+            ShowPage("快捷键");
+        };
+        win.ShowDialog();
+    }
+
+    private void BuildMouse()
+    {
+        string[] clickActions = { "无动作", "暂停/播放", "全屏播放", "无边框（只展示视频）", "打开菜单", "静音", "上一个视频", "下一个视频" };
+        Group("画面点击");
+        Row("左键单击", Combo(clickActions, _s.MouseLeftClick, v => _s.MouseLeftClick = v));
+        Row("左键双击", Combo(clickActions, _s.MouseLeftDouble, v => _s.MouseLeftDouble = v));
+        Row("右键单击", Combo(clickActions, _s.MouseRightClick, v => _s.MouseRightClick = v));
+        Row("右键双击", Combo(clickActions, _s.MouseRightDouble, v => _s.MouseRightDouble = v));
+        Group("鼠标侧键");
+        Row("后侧键", Combo(clickActions, _s.MouseSideBack, v => _s.MouseSideBack = v));
+        Row("前侧键", Combo(clickActions, _s.MouseSideForward, v => _s.MouseSideForward = v));
+        Group("滚轮组合");
+        string[] wheel = { "无动作", "画面缩放", "音量大小" };
+        Row("滚轮", Combo(wheel, _s.WheelPlain, v => _s.WheelPlain = v));
+        Row("Ctrl + 滚轮", Combo(wheel, _s.WheelCtrl, v => _s.WheelCtrl = v));
+        Row("Shift + 滚轮", Combo(wheel, _s.WheelShift, v => _s.WheelShift = v));
+        Row("Alt + 滚轮", Combo(wheel, _s.WheelAlt, v => _s.WheelAlt = v));
+    }
+
+    private void BuildExport()
+    {
+        Group("导出当前帧");
+        var folderRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var box = new TextBox { Text = _s.ExportFolder, Width = 320 };
+        box.LostFocus += (_, _) => { _s.ExportFolder = box.Text; _s.Save(); };
+        var pick = new Button { Content = "选择文件夹", Margin = new Thickness(8, 0, 0, 0) };
+        pick.Click += (_, _) =>
+        {
+            var dlg = new OpenFolderDialog();
+            if (dlg.ShowDialog() == true)
+            {
+                _s.ExportFolder = dlg.FolderName;
+                box.Text = dlg.FolderName;
+                _s.Save();
+            }
+        };
+        folderRow.Children.Add(box); folderRow.Children.Add(pick);
+        Row("保存位置", folderRow);
+        Row("图片格式", Combo(new[] { "PNG", "JPG" }, _s.ExportFormat, v => _s.ExportFormat = v));
+        Note("注：导出与复制均按视频原始分辨率及画质处理，不按窗口缩放尺寸处理。文件名按「视频名_时间点」自动生成，不覆盖已有文件。");
+    }
+
+    private void BuildAbout()
+    {
+        Group("TMPV");
+        Row("版本", new TextBlock { Text = "1.0" });
+        Row("说明", new TextBlock { Text = "基于 MPV 的定制播放器", TextWrapping = TextWrapping.Wrap });
+        Note("实现抖音、B站播放控制效果 · 视频画面快捷键截图保存到粘贴板，可以直接粘贴 · 双倍速长按 · 音量扩增到 500");
+    }
+}
+
+internal static class FluentExtensions
+{
+    public static T Also<T>(this T value, Action<T> action) { action(value); return value; }
+}
