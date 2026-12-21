@@ -54,7 +54,7 @@ public partial class MainWindow : Window
         get => _mode == ChromeMode.Borderless;
         set => _mode = value ? ChromeMode.Borderless : ChromeMode.Normal;
     }
-    private bool _edgeOverlays => _fullscreen || _borderless; // 全屏/无边框同一边缘弹出逻辑
+    private bool _edgeOverlays => _fullscreen; // 边缘弹出仅全屏；中键无边框不弹下/右窗口
     private WindowState _prevState;
     private Rect _prevBounds;
     private bool _hasPrevBounds; // 多点中键/全屏不覆盖原始外框，退出必回原样
@@ -1110,7 +1110,7 @@ public partial class MainWindow : Window
         if (FullscreenPlaylistPopup.IsOpen) return; // 已贴最右边弹出，鼠标移动不重算不抖
         // AbsolutePoint 屏幕坐标：右边缘贴屏幕最右边（bounds.Right），
         // 不再相对 RootGrid 算偏移（曾出现列表不在最右、右侧还露视频）
-        var bounds = _fullscreen ? CurrentMonitorBounds() : new Rect(Left, Top, ActualWidth, ActualHeight);
+        var bounds = CurrentMonitorBounds(); // 仅全屏：贴屏幕最右边
         PlaylistPanel.Width = 230;
         PlaylistPanel.Height = SafeSize(bounds.Height, MinWindowHeight);
         FullscreenPlaylistPopup.HorizontalOffset = bounds.Right - 230;
@@ -1969,7 +1969,7 @@ public partial class MainWindow : Window
         if (!_edgeOverlays) return;
         BottomBar.Visibility = Visibility.Visible;
         if (FullscreenBarPopup.IsOpen) return; // 已贴最下面弹出，鼠标移动不重算不抖
-        var bounds = _fullscreen ? CurrentMonitorBounds() : new Rect(Left, Top, ActualWidth, ActualHeight); // 贴画面最下面
+        var bounds = CurrentMonitorBounds(); // 仅全屏：贴屏幕最下面
         BottomBar.Width = SafeSize(bounds.Width, MinWindowWidth);
         BottomBar.Measure(new Size(BottomBar.Width, double.PositiveInfinity));
         double barH = Math.Max(24, BottomBar.DesiredSize.Height);
@@ -2097,9 +2097,9 @@ public partial class MainWindow : Window
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
         _borderless = true;
-        // 隐藏上/下边框；对应全屏逻辑：鼠标到画面最下面弹下面框、
-        // 最右边弹右边框，移走消失（overlays 与全屏同一套）。
-        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: true, topmost: false);
+        // 隐藏上/下边框，只展示视频；鼠标往下/往右不弹出任何窗口
+        // （边缘弹出只保留全屏，无边框不要），不建覆盖容器。
+        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
     }
     private void ExitBorderless(bool force = false)
     {
