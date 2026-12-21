@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
 
 namespace TMPV.Settings;
@@ -7,6 +8,7 @@ public sealed class AppSettings
 {
     public int SettingsVersion { get; set; } = 0;
     // 外观
+    public string Language { get; set; } = "中文";      // 中文 / English（界面语言，内部键不变）
     public string ThemeMode { get; set; } = "夜晚";       // 白天 / 夜晚 / 跟随系统
     public string AccentColor { get; set; } = "#3B82F6";  // 蓝色
     public string BackgroundImage { get; set; } = "";
@@ -88,7 +90,7 @@ public sealed class AppSettings
         {
             if (File.Exists(FilePath))
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath, Encoding.UTF8));
                 if (s != null)
                 {
                     if (s.SettingsVersion < 2)
@@ -114,7 +116,7 @@ public sealed class AppSettings
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             File.WriteAllText(FilePath,
-                JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+                JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
         }
         catch { /* 保存失败不影响播放 */ }
     }
