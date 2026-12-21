@@ -130,7 +130,7 @@ public sealed class SettingsWindow : Window
         return combo;
     }
 
-    private CheckBox Toggle(bool value, Action<bool> onChange) => new()
+    private CheckBox Toggle(bool value, Action<bool> onChange) => new CheckBox
     {
         IsChecked = value,
         VerticalAlignment = VerticalAlignment.Center,
