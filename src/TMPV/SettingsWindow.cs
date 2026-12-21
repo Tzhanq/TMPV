@@ -156,7 +156,7 @@ public sealed class SettingsWindow : Window
     private void Row(string label, UIElement control)
     {
         var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.Children.Add(new TextBlock { Text = L.T(label), VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(control, 1);
@@ -190,7 +190,7 @@ public sealed class SettingsWindow : Window
         public override string ToString() => L.T(Value); // 显示随语言，保存值不变
     }
 
-    private ComboBox Combo(string[] options, string current, Action<string> onChange, double width = 220)
+    private ComboBox Combo(string[] options, string current, Action<string> onChange, double width = 160)
     {
         // 选项框贴合内容宽度，不拉满整行；显示文字翻译，内部值保持中文键
         var items = options.Select(o => new Opt { Value = o }).ToList();
@@ -214,9 +214,9 @@ public sealed class SettingsWindow : Window
     {
         Group("主题");
         Row2(("语言 / Language", Combo(new[] { "中文", "English" }, _s.Language,
-                v => { _s.Language = v; L.Set(v); _main.ApplyLanguage(); RefreshChrome(); }, width: 170)),
+                v => { _s.Language = v; L.Set(v); _main.ApplyLanguage(); RefreshChrome(); }, width: 160)),
              ("主题模式", Combo(new[] { "白天", "夜晚", "跟随系统" }, _s.ThemeMode,
-                v => { _s.ThemeMode = v; _main.ApplyTheme(); }, width: 170)));
+                v => { _s.ThemeMode = v; _main.ApplyTheme(); }, width: 160)));
         var colors = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (string hex in new[] { "#3B82F6", "#F97316", "#22C55E", "#A855F7", "#EF4444", "#14B8A6", "#EC4899" })
         {
@@ -260,9 +260,9 @@ public sealed class SettingsWindow : Window
 
         Group("界面与窗口");
         Row2(("UI 样式", Combo(new[] { "Win11圆角", "Win10方角" }, _s.UiStyle,
-                v => { _s.UiStyle = v; _main.ApplyTheme(); }, width: 170)),
+                v => { _s.UiStyle = v; _main.ApplyTheme(); }, width: 160)),
              ("窗口位置", Combo(new[] { "绝对居中", "恢复上次位置" }, _s.WindowPosition,
-                v => _s.WindowPosition = v, width: 170)));
+                v => _s.WindowPosition = v, width: 160)));
         // UI 样式预览卡：圆角/方角各一张，点选即切换
         var previews = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (label, radius) in new[] { ("Win11圆角", 10.0), ("Win10方角", 0.0) })
@@ -313,15 +313,15 @@ public sealed class SettingsWindow : Window
         Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v, 0.05, 2));
         Group("播放方式");
         Row2(("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "播完暂停" }, _s.PlayMode,
-                v => _s.PlayMode = v, width: 170)),
-             ("打开方式", Combo(new[] { "单个窗口", "多个窗口" }, _s.OpenMode, v => _s.OpenMode = v, width: 170)));
+                v => _s.PlayMode = v, width: 160)),
+             ("打开方式", Combo(new[] { "单个窗口", "多个窗口" }, _s.OpenMode, v => _s.OpenMode = v, width: 160)));
         var devices = new List<string> { "auto" };
         var json = _main.Player.GetJson("audio-device-list");
         if (json != null)
             foreach (var d in json.Value.EnumerateArray())
                 if (d.TryGetProperty("name", out var n) && n.GetString() is { } name) devices.Add(name);
         Row("音频输出设备", Combo(devices.ToArray(), _s.AudioDevice,
-            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }, width: 320));
+            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }, width: 240));
 
         Group("记录与提示");
         // 开关两列，节约空间
@@ -449,43 +449,48 @@ public sealed class SettingsWindow : Window
     {
         string[] clickActions = { "无动作", "暂停/播放", "全屏播放", "无边框（只展示视频）", "打开菜单", "静音", "上一个视频", "下一个视频" };
         Group("画面点击");
-        Row2(("左键单击", Combo(clickActions, _s.MouseLeftClick, v => _s.MouseLeftClick = v, width: 170)),
-             ("左键双击", Combo(clickActions, _s.MouseLeftDouble, v => _s.MouseLeftDouble = v, width: 170)));
-        Row2(("右键单击", Combo(clickActions, _s.MouseRightClick, v => _s.MouseRightClick = v, width: 170)),
-             ("右键双击", Combo(clickActions, _s.MouseRightDouble, v => _s.MouseRightDouble = v, width: 170)));
+        Row2(("左键单击", Combo(clickActions, _s.MouseLeftClick, v => _s.MouseLeftClick = v, width: 160)),
+             ("左键双击", Combo(clickActions, _s.MouseLeftDouble, v => _s.MouseLeftDouble = v, width: 160)));
+        Row2(("右键单击", Combo(clickActions, _s.MouseRightClick, v => _s.MouseRightClick = v, width: 160)),
+             ("右键双击", Combo(clickActions, _s.MouseRightDouble, v => _s.MouseRightDouble = v, width: 160)));
         Row("中键单击", Combo(clickActions, _s.MouseMiddleClick, v => _s.MouseMiddleClick = v));
         Note("注：中键单击画面进入/退出无边框（只展示视频，窗口大小位置不变）；右键松开打开菜单，再右键关闭菜单。");
         Group("鼠标侧键");
-        Row2(("后侧键", Combo(clickActions, _s.MouseSideBack, v => _s.MouseSideBack = v, width: 170)),
-             ("前侧键", Combo(clickActions, _s.MouseSideForward, v => _s.MouseSideForward = v, width: 170)));
+        Row2(("后侧键", Combo(clickActions, _s.MouseSideBack, v => _s.MouseSideBack = v, width: 160)),
+             ("前侧键", Combo(clickActions, _s.MouseSideForward, v => _s.MouseSideForward = v, width: 160)));
         Group("滚轮组合");
         string[] wheel = { "无动作", "画面缩放", "音量大小" };
-        Row2(("滚轮", Combo(wheel, _s.WheelPlain, v => _s.WheelPlain = v, width: 170)),
-             ("Ctrl + 滚轮", Combo(wheel, _s.WheelCtrl, v => _s.WheelCtrl = v, width: 170)));
-        Row2(("Shift + 滚轮", Combo(wheel, _s.WheelShift, v => _s.WheelShift = v, width: 170)),
-             ("Alt + 滚轮", Combo(wheel, _s.WheelAlt, v => _s.WheelAlt = v, width: 170)));
+        Row2(("滚轮", Combo(wheel, _s.WheelPlain, v => _s.WheelPlain = v, width: 160)),
+             ("Ctrl + 滚轮", Combo(wheel, _s.WheelCtrl, v => _s.WheelCtrl = v, width: 160)));
+        Row2(("Shift + 滚轮", Combo(wheel, _s.WheelShift, v => _s.WheelShift = v, width: 160)),
+             ("Alt + 滚轮", Combo(wheel, _s.WheelAlt, v => _s.WheelAlt = v, width: 160)));
     }
 
     private void BuildExport()
     {
         Group("导出当前帧");
         var folderRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var box = new TextBox { Text = _s.ExportFolder, Width = 320 };
-        box.LostFocus += (_, _) => { _s.ExportFolder = box.Text; _s.Save(); };
+        // 显示当前机器实际桌面路径；保存时等于桌面归一为空（万能默认，不写死绝对路径）
+        var box = new TextBox { Text = _s.EffectiveExportFolder, Width = 280 };
+        box.LostFocus += (_, _) =>
+        {
+            _s.ExportFolder = AppSettings.NormalizeExportFolder(box.Text);
+            box.Text = _s.EffectiveExportFolder; _s.Save();
+        };
         var pick = new Button { Content = L.T("选择文件夹"), Margin = new Thickness(8, 0, 0, 0) };
         pick.Click += (_, _) =>
         {
             var dlg = new OpenFolderDialog();
             if (dlg.ShowDialog() == true)
             {
-                _s.ExportFolder = dlg.FolderName;
-                box.Text = dlg.FolderName;
+                _s.ExportFolder = AppSettings.NormalizeExportFolder(dlg.FolderName);
+                box.Text = _s.EffectiveExportFolder;
                 _s.Save();
             }
         };
         folderRow.Children.Add(box); folderRow.Children.Add(pick);
         Row("保存位置", folderRow);
-        Row("图片格式", Combo(new[] { "PNG", "JPG" }, _s.ExportFormat, v => _s.ExportFormat = v));
+        Row("图片格式", Combo(new[] { "PNG", "JPG" }, _s.ExportFormat, v => _s.ExportFormat = v, width: 280));
         Note("注：导出默认保存到当前用户桌面，可在上方改保存位置。");
         Note("注：导出与复制均按视频原始分辨率及画质处理，不按窗口缩放尺寸处理。文件名按「视频名_时间点」自动生成，不覆盖已有文件。");
     }
