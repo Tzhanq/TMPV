@@ -196,7 +196,55 @@ public sealed class SettingsWindow : Window
     private sealed class Opt
     {
         public required string Value { get; init; }
-        public override string ToString() => L.T(Value); // 显示随语言，保存值不变
+        public string? Display { get; init; }
+        public override string ToString() => Display ?? L.T(Value); // 显示随语言/真实设备名，保存值不变
+    }
+
+    /// <summary>音频输出设备：显示真实设备名（description），保存 mpv name；
+    /// 去掉重复 auto、wasapi/{GUID}、openal 等内部名，有几个真实设备显示几个。</summary>
+    private ComboBox AudioDeviceCombo()
+    {
+        var items = new List<Opt> { new() { Value = "auto", Display = L.T("系统默认输出") } };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var json = _main.Player.GetJson("audio-device-list");
+        var entries = new List<(string Name, string Desc)>();
+        if (json != null)
+            foreach (var d in json.Value.EnumerateArray())
+            {
+                string name = d.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                string desc = d.TryGetProperty("description", out var de) ? de.GetString() ?? "" : "";
+                if (name.Length > 0) entries.Add((name, desc.Trim()));
+            }
+        bool hasWasapi = entries.Any(e => e.Name.StartsWith("wasapi/", StringComparison.OrdinalIgnoreCase));
+        // wasapi 是 Windows 真实设备优先；有 wasapi 时丢弃 openal 等重复后端
+        foreach (var (name, desc) in entries.OrderByDescending(e =>
+                     e.Name.StartsWith("wasapi/", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (name.Equals("auto", StringComparison.OrdinalIgnoreCase)) continue; // 已有默认项，不重复
+            if (hasWasapi && name.StartsWith("openal", StringComparison.OrdinalIgnoreCase)) continue;
+            string display = desc.Length > 0 ? desc : name;
+            // description 仍是内部名时不展示该条（无真实名不冒充设备）
+            if (display.Contains('{') || display.StartsWith("wasapi/", StringComparison.OrdinalIgnoreCase) ||
+                display.StartsWith("openal", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!seen.Add(display)) continue; // 同一真实设备只显示一次
+            items.Add(new Opt { Value = name, Display = display });
+        }
+        var combo = new ComboBox { ItemsSource = items, Width = 280, HorizontalAlignment = HorizontalAlignment.Left };
+        combo.SelectedItem = items.FirstOrDefault(o => o.Value == _s.AudioDevice) ?? items[0];
+        if (combo.SelectedItem is Opt sel && sel.Value != _s.AudioDevice)
+        {
+            _s.AudioDevice = sel.Value; _s.Save(); // 保存的设备已不存在，回落系统默认
+            _main.Player.SetString("audio-device", sel.Value);
+        }
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is Opt o)
+            {
+                _s.AudioDevice = o.Value; _s.Save();
+                _main.Player.SetString("audio-device", o.Value); // 选中实际生效
+            }
+        };
+        return combo;
     }
 
     private ComboBox Combo(string[] options, string current, Action<string> onChange, double width = 160)
@@ -338,13 +386,7 @@ public sealed class SettingsWindow : Window
         Row2(("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "播完暂停" }, _s.PlayMode,
                 v => _s.PlayMode = v, width: 160)),
              ("打开方式", Combo(new[] { "单个窗口", "多个窗口" }, _s.OpenMode, v => _s.OpenMode = v, width: 160)));
-        var devices = new List<string> { "auto" };
-        var json = _main.Player.GetJson("audio-device-list");
-        if (json != null)
-            foreach (var d in json.Value.EnumerateArray())
-                if (d.TryGetProperty("name", out var n) && n.GetString() is { } name) devices.Add(name);
-        Row("音频输出设备", Combo(devices.ToArray(), _s.AudioDevice,
-            v => { _s.AudioDevice = v; _main.Player.SetString("audio-device", v); }, width: 240));
+        Row("音频输出设备", AudioDeviceCombo());
 
         Group("记录与提示");
         // 开关两列，节约空间
