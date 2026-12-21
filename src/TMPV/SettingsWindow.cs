@@ -28,6 +28,7 @@ public sealed class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = (Brush)Application.Current.Resources["PanelBrush"];
         Foreground = (Brush)Application.Current.Resources["TextBrush"];
+        ThemeHelper.ApplyToWindow(this); // 标题栏/边框跟黑白主题，不许白标题栏
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -85,7 +86,8 @@ public sealed class SettingsWindow : Window
             Close();
         };
         var save = new Button { Content = "保存", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(8, 0, 0, 0),
-            Background = (Brush)Application.Current.Resources["AccentBrush"], Foreground = Brushes.White };
+            Foreground = Brushes.White };
+        save.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
         save.Click += (_, _) => { _s.Save(); _main.ApplyTheme(); Close(); };
         footer.Children.Add(restore); footer.Children.Add(cancel); footer.Children.Add(save);
         Grid.SetRow(footer, 1);
@@ -145,7 +147,9 @@ public sealed class SettingsWindow : Window
 
     private ComboBox Combo(string[] options, string current, Action<string> onChange)
     {
-        var combo = new ComboBox { ItemsSource = options, SelectedItem = current, MinWidth = 180 };
+        // 选项框贴合内容宽度，不拉满整行
+        var combo = new ComboBox { ItemsSource = options, SelectedItem = current,
+            Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedItem is string v) { onChange(v); _s.Save(); }
@@ -169,6 +173,7 @@ public sealed class SettingsWindow : Window
         {
             string captured = hex;
             var swatch = new Button { Width = 24, Height = 24, Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(0),
                 Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)) };
             swatch.Click += (_, _) => { _s.AccentColor = captured; _s.Save(); _main.ApplyTheme(); };
             colors.Children.Add(swatch);
@@ -228,7 +233,7 @@ public sealed class SettingsWindow : Window
         Row("长按倍速", NumberBox(_s.LongPressSpeed, v => _s.LongPressSpeed = v));
         Row("长按触发时间（秒）", NumberBox(_s.LongPressSeconds, v => _s.LongPressSeconds = v));
         Group("播放方式");
-        Row("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "随机播放" }, _s.PlayMode,
+        Row("播放模式", Combo(new[] { "顺序播放", "列表循环", "单曲循环", "播完暂停" }, _s.PlayMode,
             v => _s.PlayMode = v));
         Row("打开方式", Combo(new[] { "单个窗口", "多个窗口" }, _s.OpenMode, v => _s.OpenMode = v));
         var devices = new List<string> { "auto" };
@@ -308,9 +313,11 @@ public sealed class SettingsWindow : Window
                     .Replace("OemComma", ",").Replace("OemPeriod", ".");
                 var chip = new Button { Content = display + " ✕", FontSize = 11,
                     Margin = new Thickness(0, 0, 5, 0), Padding = new Thickness(7, 3, 7, 3),
-                    BorderBrush = conflict ? Brushes.Red : Brushes.Gray, BorderThickness = new Thickness(1),
+                    BorderThickness = new Thickness(1),
                     Foreground = conflict ? Brushes.Red : (Brush)Application.Current.Resources["TextBrush"],
                     ToolTip = conflict ? "快捷键冲突，可自行修改或保留。左键重录，右键删除" : "左键重新录制，右键删除此绑定" };
+                if (conflict) chip.BorderBrush = Brushes.Red;
+                else chip.SetResourceReference(Button.BorderBrushProperty, "BorderBrush");
                 chip.Click += (_, _) => RecordBinding(action, captured);
                 chip.MouseRightButtonUp += (_, _) =>
                 {
@@ -336,6 +343,7 @@ public sealed class SettingsWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)Application.Current.Resources["PanelBrush"],
             Foreground = (Brush)Application.Current.Resources["TextBrush"] };
+        ThemeHelper.ApplyToWindow(win);
         win.Content = new TextBlock { Text = $"为「{action}」按下新按键…", FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         win.PreviewKeyDown += (_, e) =>
