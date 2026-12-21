@@ -73,6 +73,9 @@ public partial class MainWindow : Window
     private bool _videoPinned; // 视频小窗位置大小已锁定（全屏/拖动/缩放/新视频才解锁跟随）
     private bool _fitDoneForFile; // 本文件已适配一次，不再延迟反复改视频尺寸
     private bool _borderlessPlaylistWasVisible; // 中键前列表状态，退出原样恢复
+    private Rect _borderlessVideoRect; // 永远记录视频播放窗口大小+屏幕位置（不是播放器窗口）
+    private Thickness _borderlessChrome; // 记录时播放器边框相对视频窗口的四边占位，退出按记录加回
+    private bool _hasBorderlessVideoRect;
     private DateTime _suppressFitUntil = DateTime.MinValue;
     private bool _isSizing;               // 用户拖动缩放中：周期适配不许插手打架
     private bool _hasSizingStart;
@@ -113,11 +116,11 @@ public partial class MainWindow : Window
     private double _playlistWidthBeforeHide = double.NaN;
     private bool _playlistWasMaximized; // 最大化时隐藏列表收窗宽，显示时恢复最大化，视频不动 // 隐藏前窗口宽，显示时原样恢复不漂移 // 鼠标尖在进度条坐标系中的 x，缩略图中心点与之同一垂直线
     private const double ThumbPreviewWidth = 170; // 图 160 + 内边距 4×2 + 边框 1×2，中心点在 85 处
-    // 两套最小窗口规矩：横屏 480×300，竖屏倒过来 300×480。
+    // 两套最小窗口规矩：横屏 480×300，竖屏锁死 370×584 dp。
     // 任何 Width/Height 计算先钳制正数，窗口绝不被算成负宽/极窄
     // （Width=-4 报错、任务栏消失、关不掉的根源）。
     private const double LandscapeMinWidth = 480, LandscapeMinHeight = 300;
-    private const double PortraitMinWidth = 300, PortraitMinHeight = 480;
+    private const double PortraitMinWidth = 370, PortraitMinHeight = 584; // 用户截图锁定：370×584 dp
     private double _aspectCache; // 当前视频显示宽高比缓存，判横/竖屏不逐条读 mpv
     private (double W, double H) EffectiveMinSize()
     {
@@ -1634,7 +1637,7 @@ public partial class MainWindow : Window
     /// 四边四角拖动整个播放器等比例缩放（WM_SIZING）：
     /// 以拖动开始的整窗比例为基准，拖哪条边都按同一缩放比同步另一边；
     /// 开启画面比例跟随时，再按视频比例+边框占位算理想整窗比例，
-    /// 黑边当下消除。最小尺寸两套规矩：横屏 480×300、竖屏 300×480；
+    /// 黑边当下消除。最小尺寸两套规矩：横屏 480×300、竖屏 370×584；
     /// 超出工作区时整窗等比收回，不把横向/纵向拖动顶回去。
     /// </summary>
     private bool ConstrainSizing(IntPtr hwnd, int edge, IntPtr lParam)
@@ -1681,7 +1684,7 @@ public partial class MainWindow : Window
         else if (left || right) scale = userW / startW;
         else scale = userH / startH;
         double w = startW * scale;
-        // 两套最小规矩整比钳制：横屏 480×300、竖屏 300×480。
+        // 两套最小规矩整比钳制：横屏 480×300、竖屏 370×584。
         // w 同时满足最小宽与最小高（w >= minH×ratio），另一边由 ratio
         // 同步，绝不先后钳制把已满足的一边又顶回去；工作区更小时以
         // 工作区为上限，仍保持等比例。
@@ -1991,7 +1994,9 @@ public partial class MainWindow : Window
     {
         // 无边框退出同样只把边框加回来：钉住视频、恢复原外框，不比例适配、
         // 不刷新视频。fitAfter 旧逻辑已删（退出后改比例=视频被动）。
-        if (pinVideo) PinVideoSize(VideoContainer.ActualWidth, VideoContainer.ActualHeight);
+        if (pinVideo) // 无边框退出按记录的视频尺寸钉住（放大/拖动后也不牵动）
+            PinVideoSize(_hasBorderlessVideoRect ? _borderlessVideoRect.Width : VideoContainer.ActualWidth,
+                         _hasBorderlessVideoRect ? _borderlessVideoRect.Height : VideoContainer.ActualHeight);
         if (!_hasPrevBounds || _prevBounds.Width <= 0 || _prevBounds.Height <= 0)
             _prevBounds = new Rect(Left, Top, SafeSize(Width, EffectiveMinSize().W), SafeSize(Height, EffectiveMinSize().H));
         FreezeRedraw(true);
@@ -2069,26 +2074,10 @@ public partial class MainWindow : Window
             InvalidateVisual(); // WPF 表面同步重绘边框，视频子窗不在其中
         }
     }
-    private void EnterBorderless()
+    // 记录视频播放窗口（画面本身）的大小和屏幕位置——永远记这个，
+    // 不是播放器窗口大小。含黑边时按实际画面比例裁到画面矩形。
+    private Rect RecordVideoRect()
     {
-        if (_borderless || ToggleDebounced()) return;
-        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); }
-        // 用户逻辑：先检测播放列表开关，没隐藏先把它关了隐藏；
-        // 只剩上边框、下边框，再把这两个隐藏。视频画面不动不刷新。
-        _borderlessPlaylistWasVisible = _playlistVisible;
-        _prevState = WindowState;
-        _prevBounds = WindowState == WindowState.Maximized
-            ? RestoreBounds : new Rect(Left, Top, Width, Height);
-        _prevTopmost = Topmost;
-        _hasPrevBounds = true; // 原始外框先记好，隐藏列表/边框都不覆盖
-        if (_playlistVisible)
-        {
-            _playlistDesired = false;
-            TogglePlaylistOnce(false); // 只收右边框，视频钉住原样
-            _playlistWasMaximized = false; // 退出按原始状态恢复，不走列表恢复分支
-            _playlistWidthBeforeHide = double.NaN;
-            UpdateLayout();
-        }
         var dpi = VisualTreeHelper.GetDpi(this);
         var screenPt = _host.PointToScreen(new Point(0, 0));
         double picLeft = screenPt.X / dpi.DpiScaleX, picTop = screenPt.Y / dpi.DpiScaleY;
@@ -2099,11 +2088,50 @@ public partial class MainWindow : Window
             if (picW / picH > aspect) { double w = picH * aspect; picLeft += (picW - w) / 2; picW = w; }
             else { double h = picW / aspect; picTop += (picH - h) / 2; picH = h; }
         }
-        _borderless = true;
-        // 隐藏上/下边框，只展示视频；鼠标往下/往右不弹出任何窗口
-        // （边缘弹出只保留全屏，无边框不要），不建覆盖容器。
-        EnterImmersive(new Rect(picLeft, picTop, picW, picH), overlays: false, topmost: false);
+        return new Rect(picLeft, picTop, picW, picH);
     }
+
+    private void EnterBorderless()
+    {
+        if (_borderless || ToggleDebounced()) return;
+        if (_fullscreen) { _fullscreen = false; ExitImmersive(); UpdateLayout(); }
+        // 第一步永远先记录视频播放窗口大小+屏幕位置（不是播放器窗口），
+        // 边框占位也按这一刻记录，退出/Home 都按这份记录还原。
+        _borderlessVideoRect = RecordVideoRect();
+        _hasBorderlessVideoRect = true;
+        double playerW = WindowState == WindowState.Maximized ? ActualWidth : Width;
+        double playerH = WindowState == WindowState.Maximized ? ActualHeight : Height;
+        _borderlessChrome = new Thickness(
+            Math.Max(0, _borderlessVideoRect.Left - Left),
+            Math.Max(0, _borderlessVideoRect.Top - Top),
+            Math.Max(0, Left + playerW - _borderlessVideoRect.Right),
+            Math.Max(0, Top + playerH - _borderlessVideoRect.Bottom));
+        _borderlessPlaylistWasVisible = _playlistVisible;
+        _prevState = WindowState;
+        _prevBounds = WindowState == WindowState.Maximized
+            ? RestoreBounds : new Rect(Left, Top, Width, Height);
+        _prevTopmost = Topmost;
+        _hasPrevBounds = true;
+        // 隐藏播放列表+上下边框全程冻结重绘，只呈现最终一帧，不抽搐：
+        // 先检测播放列表，没隐藏先关；只剩上/下边框再隐藏，只剩视频。
+        FreezeRedraw(true);
+        try
+        {
+            if (_playlistVisible)
+            {
+                _playlistDesired = false;
+                TogglePlaylistOnce(false); // 只收右边框，视频钉住原样
+                _playlistWasMaximized = false;
+                _playlistWidthBeforeHide = double.NaN;
+            }
+            _borderless = true;
+            UnpinVideoSize(); // 视频窗口本身就是窗口，缩放/拖动时画面跟随窗口
+            // 鼠标往下/往右不弹出任何窗口（边缘弹出只保留全屏）
+            EnterImmersive(_borderlessVideoRect, overlays: false, topmost: false);
+        }
+        finally { FreezeRedraw(false); }
+    }
+
     private void ExitBorderless(bool force = false)
     {
         if (!_borderless || (!force && ToggleDebounced())) return;
@@ -2112,7 +2140,50 @@ public partial class MainWindow : Window
         _playlistDesired = _playlistVisible;
         _playlistWasMaximized = false;
         _playlistWidthBeforeHide = double.NaN;
+        if (_hasBorderlessVideoRect && _prevState != WindowState.Maximized)
+            // 按记录的视频位置大小+边框占位加回边框（拖动/放大后也回记录处）
+            _prevBounds = new Rect(
+                _borderlessVideoRect.Left - _borderlessChrome.Left,
+                _borderlessVideoRect.Top - _borderlessChrome.Top,
+                _borderlessVideoRect.Width + _borderlessChrome.Left + _borderlessChrome.Right,
+                _borderlessVideoRect.Height + _borderlessChrome.Top + _borderlessChrome.Bottom);
         ExitImmersive(pinVideo: true); // 只加回边框，视频不动不刷新不改比例
+    }
+
+    // 无边框 Ctrl+滚轮：缩放视频窗口本身（该多大就多大，无边框遮挡），
+    // 焦点永远是窗口对角线中心点，不管鼠标在哪；可放大也可缩小。
+    private void ZoomBorderlessWindow(int delta)
+    {
+        if (!_borderless || delta == 0) return;
+        double cx = Left + Width / 2, cy = Top + Height / 2; // 对角线中心
+        double factor = Math.Pow(1.1, delta / 120.0);
+        double baseW = _hasBorderlessVideoRect ? _borderlessVideoRect.Width : Width;
+        double baseH = _hasBorderlessVideoRect ? _borderlessVideoRect.Height : Height;
+        double newW = Math.Clamp(Width * factor, Math.Max(80, baseW * 0.2), baseW * 4);
+        double scale = newW / Width;
+        double newH = Math.Clamp(Height * scale, Math.Max(80, baseH * 0.2), baseH * 4);
+        newW = Width * (newH / Height); // 两边同一缩放比，比例不变
+        Left = cx - newW / 2; Top = cy - newH / 2;
+        Width = newW; Height = newH;
+    }
+
+    // Home 还原：无边框回记录的视频大小位置；有边框还原画面缩放/平移
+    private void RestoreHome()
+    {
+        if (_borderless && _hasBorderlessVideoRect)
+        {
+            FreezeRedraw(true);
+            try
+            {
+                Left = _borderlessVideoRect.Left; Top = _borderlessVideoRect.Top;
+                Width = _borderlessVideoRect.Width; Height = _borderlessVideoRect.Height;
+                UpdateLayout(); FlushRender();
+            }
+            finally { FreezeRedraw(false); }
+        }
+        _mpv.SetDouble("video-zoom", 0);
+        _mpv.SetDouble("video-pan-x", 0);
+        _mpv.SetDouble("video-pan-y", 0);
     }
 
     // ---------- 截图 / 导出 ----------
@@ -2209,6 +2280,9 @@ public partial class MainWindow : Window
     private Point _dragStart;
     private bool _dragging;
     private double _panStartX, _panStartY;
+    private Point _dragCursorStart; // 按下时鼠标屏幕位置（物理像素）
+    private double _dragWindowLeft, _dragWindowTop; // 按下时窗口位置
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out PointNative point);
 
     private DateTime _lastLeftUpAt = DateTime.MinValue;
     private DateTime _lastDoubleAt = DateTime.MinValue;   // 一次双击只处理一次
@@ -2270,18 +2344,39 @@ public partial class MainWindow : Window
                     if (TryStartEdgeResize(x, y)) break;
                     _dragStart = new Point(x, y);
                     _dragging = false;
+                    if (GetCursorPos(out var cursor)) _dragCursorStart = new Point(cursor.X, cursor.Y);
+                    _dragWindowLeft = Left; _dragWindowTop = Top;
                     _panStartX = _mpv.GetDouble("video-pan-x");
                     _panStartY = _mpv.GetDouble("video-pan-y");
                     break;
-                case 0x0200: // 移动：放大后拖动画面
-                    if ((wParam.ToInt64() & 0x0001) != 0 && _mpv.GetDouble("video-zoom") > 0)
+                case 0x0200: // 移动：无边框拖窗口位置；有边框放大后拖画面
+                    if ((wParam.ToInt64() & 0x0001) != 0)
                     {
                         double dx = x - _dragStart.X, dy = y - _dragStart.Y;
-                        if (Math.Abs(dx) + Math.Abs(dy) > 4) _dragging = true;
-                        if (_dragging && ActualWidth > 0)
+                        if (_borderless)
                         {
-                            _mpv.SetDouble("video-pan-x", _panStartX + dx / ActualWidth);
-                            _mpv.SetDouble("video-pan-y", _panStartY + dy / ActualHeight);
+                            // 只要无边框就拖窗口，不管放没放大；用屏幕坐标算
+                            // 位移，窗口移动后客户区坐标变化也不会来回抽搐
+                            if (GetCursorPos(out var cur))
+                            {
+                                double sdx = cur.X - _dragCursorStart.X, sdy = cur.Y - _dragCursorStart.Y;
+                                if (Math.Abs(sdx) + Math.Abs(sdy) > 4) _dragging = true;
+                                if (_dragging)
+                                {
+                                    var dpi = VisualTreeHelper.GetDpi(this);
+                                    Left = _dragWindowLeft + sdx / dpi.DpiScaleX;
+                                    Top = _dragWindowTop + sdy / dpi.DpiScaleY;
+                                }
+                            }
+                        }
+                        else if (_mpv.GetDouble("video-zoom") > 0)
+                        {
+                            if (Math.Abs(dx) + Math.Abs(dy) > 4) _dragging = true;
+                            if (_dragging && ActualWidth > 0)
+                            {
+                                _mpv.SetDouble("video-pan-x", _panStartX + dx / ActualWidth);
+                                _mpv.SetDouble("video-pan-y", _panStartY + dy / ActualHeight);
+                            }
                         }
                     }
                     break;
@@ -2367,9 +2462,14 @@ public partial class MainWindow : Window
                     string action = ctrl ? _s.WheelCtrl : shift ? _s.WheelShift : alt ? _s.WheelAlt : _s.WheelPlain;
                     if (action == "画面缩放")
                     {
-                        double zoom = Math.Clamp(_mpv.GetDouble("video-zoom") + (delta > 0 ? 0.15 : -0.15), 0, 3);
-                        _mpv.SetDouble("video-zoom", zoom);
-                        if (zoom == 0) { _mpv.SetDouble("video-pan-x", 0); _mpv.SetDouble("video-pan-y", 0); }
+                        if (_borderless) ZoomBorderlessWindow(delta); // 窗口本身中心缩放
+                        else
+                        {
+                            // 有边框画面缩放：可放大也可缩小（负值缩小）
+                            double zoom = Math.Clamp(_mpv.GetDouble("video-zoom") + delta / 120.0 * 0.15, -2, 3);
+                            _mpv.SetDouble("video-zoom", zoom);
+                            if (zoom <= 0) { _mpv.SetDouble("video-pan-x", 0); _mpv.SetDouble("video-pan-y", 0); }
+                        }
                     }
                     else if (action == "音量大小")
                         SetVolume(_mpv.GetDouble("volume") + (delta > 0 ? 5 : -5));
@@ -2452,6 +2552,11 @@ public partial class MainWindow : Window
         {
             if (_borderless) ExitBorderless();
             else if (_fullscreen) ToggleFullscreen();
+            return true;
+        }
+        if (key == Key.Home && mods == ModifierKeys.None)
+        {
+            if (!isRepeat) RestoreHome(); // Home 还原大小位置/画面缩放
             return true;
         }
         if (_s.MediaKeys)
