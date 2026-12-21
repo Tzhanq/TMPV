@@ -19,6 +19,7 @@
   <ItemGroup>
     <None Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Assets\app.ico.b64" />
+    <EmbeddedResource Include="Assets\icon-hd.png.b64" />
   </ItemGroup>
 
 
