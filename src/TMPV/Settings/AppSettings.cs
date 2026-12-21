@@ -1,0 +1,108 @@
+using System.IO;
+using System.Text.Json;
+
+namespace TMPV.Settings;
+
+public sealed class AppSettings
+{
+    // 外观
+    public string ThemeMode { get; set; } = "夜晚";       // 白天 / 夜晚 / 跟随系统
+    public string AccentColor { get; set; } = "#3B82F6";  // 蓝色
+    public string BackgroundImage { get; set; } = "";
+    public string UiStyle { get; set; } = "Win11圆角";   // Win11圆角 / Win10方角
+    public string WindowPosition { get; set; } = "绝对居中";
+    public double LastWindowLeft { get; set; } = double.NaN;
+    public double LastWindowTop { get; set; } = double.NaN;
+
+    // 播放
+    public double RegularSpeed { get; set; } = 1.5;
+    public double LongPressSpeed { get; set; } = 3.0;
+    public double LongPressSeconds { get; set; } = 0.3;
+    public string PlayMode { get; set; } = "列表循环";
+    public string OpenMode { get; set; } = "多个窗口";
+    public string AudioDevice { get; set; } = "auto";
+    public double Volume { get; set; } = 64;
+    public bool ResumePosition { get; set; } = true;
+    public bool RecentEnabled { get; set; } = true;
+    public bool RememberVolumeSpeed { get; set; } = true;
+    public bool SameNameSubtitle { get; set; } = true;
+    public bool PreventSleep { get; set; } = true;
+    public bool MediaKeys { get; set; } = true;
+    public bool KeyboardPrompt { get; set; } = true;
+
+    // 导出
+    public string ExportFolder { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "视频帧");
+    public string ExportFormat { get; set; } = "PNG";
+
+    // 鼠标：动作名
+    public string MouseLeftClick { get; set; } = "暂停/播放";
+    public string MouseLeftDouble { get; set; } = "全屏播放";
+    public string MouseRightClick { get; set; } = "打开菜单";
+    public string MouseRightDouble { get; set; } = "无边框（只展示视频）";
+    public string MouseSideBack { get; set; } = "上一个视频";
+    public string MouseSideForward { get; set; } = "下一个视频";
+    public string WheelPlain { get; set; } = "无动作";
+    public string WheelCtrl { get; set; } = "画面缩放";
+    public string WheelShift { get; set; } = "音量大小";
+    public string WheelAlt { get; set; } = "无动作";
+
+    // 快捷键：功能 -> 多个绑定（每个绑定是单键或 Ctrl/Shift/Alt+键）
+    public Dictionary<string, List<string>> Shortcuts { get; set; } = DefaultShortcuts();
+
+    public List<string> RecentFiles { get; set; } = new();
+    public Dictionary<string, double> ResumePositions { get; set; } = new();
+
+    public static Dictionary<string, List<string>> DefaultShortcuts() => new()
+    {
+        ["播放/暂停"] = new() { "Space" },
+        ["全屏"] = new() { "F" },
+        ["回退5秒"] = new() { "A", "Left" },
+        ["前进/长按倍速"] = new() { "D", "Right" },
+        ["上一首"] = new() { "OemOpenBrackets" },
+        ["下一首"] = new() { "OemCloseBrackets" },
+        ["上一帧"] = new() { "OemComma" },
+        ["下一帧"] = new() { "OemPeriod" },
+        ["AB点循环"] = new() { "L" },
+        ["播放模式"] = new() { "R" },
+        ["字幕"] = new() { "S" },
+        ["音轨"] = new() { "T" },
+        ["倍速面板"] = new() { "V" },
+        ["媒体信息"] = new() { "Tab" },
+        ["音量增大"] = new() { "Up" },
+        ["音量减小"] = new() { "Down" },
+        ["静音"] = new() { "M" },
+        ["旋转画面"] = new() { "Shift+R" },
+        ["添加文件"] = new() { "Ctrl+O" },
+        ["打开文件夹"] = new() { "Ctrl+Shift+O" },
+        ["复制当前帧"] = new() { "Ctrl+C" },
+    };
+
+    private static string FilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TMPV", "settings.json");
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
+                if (s != null) return s;
+            }
+        }
+        catch { /* 设置损坏时用默认，不阻塞启动 */ }
+        return new AppSettings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            File.WriteAllText(FilePath,
+                JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { /* 保存失败不影响播放 */ }
+    }
+}
