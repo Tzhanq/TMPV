@@ -580,7 +580,7 @@ public partial class MainWindow : Window
         PlaylistBox.SelectedIndex = index;
         _suppressPlaylistSelection = false;
         var item = _playlist[index];
-        TxtTitle.Text = item.Path;
+        TxtTitle.Text = item.Path; UpdateTopBarLayout();
         ShowState("正在加载…", item.Name);
         _rotate = 0; _abA = _abB = null;
         _thumbGen++; _thumbPriority = -1; _thumbHoverBucket = -1;
@@ -712,7 +712,7 @@ public partial class MainWindow : Window
             string res = w > 0
                 ? $"{w}×{h} · {(string.IsNullOrEmpty(hw) || hw == "no" ? L.T("软解") : L.T("硬解") + " " + hw)}"
                 : "";
-            if (res != _lastResolution) { _lastResolution = res; TxtResolution.Text = res; }
+            if (res != _lastResolution) { _lastResolution = res; TxtResolution.Text = res; UpdateTopBarLayout(); }
         }
         if (_abA.HasValue || _abB.HasValue) DrawAbMarkers(dur);
         else if (AbCanvas.Children.Count > 0) AbCanvas.Children.Clear();
@@ -1192,6 +1192,25 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
+    private void OnTopBarSizeChanged(object sender, SizeChangedEventArgs e) => UpdateTopBarLayout();
+
+    /// <summary>分辨率·解码自动换行：左信息块（止于播放列表隐形分界，不画线）够宽时
+    /// 与文件名同一行；放不下换到文件名下第二行。右侧图标块固定完整显示，文件名省略号配合。</summary>
+    private void UpdateTopBarLayout()
+    {
+        if (TopBar.ActualWidth <= 0) return;
+        double rightW = _playlistVisible ? 230 : 240; // 右图标块预留，关闭等图标永不被挤出
+        double available = TopBar.ActualWidth - rightW - 24; // 左块左右边距
+        TxtTitle.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        TxtResolution.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double need = 90 + TxtTitle.DesiredSize.Width + 10 + TxtResolution.DesiredSize.Width; // 菜单+TMPV 约90
+        bool sameLine = string.IsNullOrEmpty(TxtResolution.Text) || need <= available;
+        Grid.SetRow(TxtResolution, sameLine ? 0 : 1);
+        Grid.SetColumn(TxtResolution, sameLine ? 3 : 2);
+        TxtResolution.Margin = sameLine ? new Thickness(10, 0, 0, 0) : new Thickness(0);
+        TxtResolution.FontSize = sameLine ? 12 : 11;
+    }
+
     private void OnThemeToggle(object sender, RoutedEventArgs e)
     {
         _s.ThemeMode = _s.ThemeMode == "夜晚" ? "白天" : "夜晚";
@@ -1454,7 +1473,7 @@ public partial class MainWindow : Window
         _playlist.Clear();
         _currentIndex = -1;
         _probeGeneration++;
-        TxtTitle.Text = ""; TxtResolution.Text = "";
+        TxtTitle.Text = ""; TxtResolution.Text = ""; UpdateTopBarLayout();
         TxtCurrent.Text = "00:00"; BtnDuration.Content = "00:00";
         Progress.Value = 0;
         _mpv.Command("stop");
