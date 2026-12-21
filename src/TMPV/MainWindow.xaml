@@ -16,28 +16,42 @@
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
-    <!-- 顶栏 -->
-    <Grid x:Name="TopBar" Grid.Row="0" Height="42" Background="{DynamicResource PanelBrush}">
+    <!-- 顶栏：左信息块止于播放列表分界线，右图标块在播放列表上方；关闭等图标永不被挤出 -->
+    <Grid x:Name="TopBar" Grid.Row="0" Background="{DynamicResource PanelBrush}">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="1"/>
+        <ColumnDefinition x:Name="TopRightColumn" Width="230"/>
       </Grid.ColumnDefinitions>
-      <Button x:Name="BtnMainMenu" Grid.Column="0" Padding="5,5" ToolTip="主菜单" Click="OnMainMenu">
-        <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
-              StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-              Data="M3,6 L21,6 M3,12 L21,12 M3,18 L21,18"/>
-      </Button>
-      <TextBlock Grid.Column="1" Text="TMPV" FontWeight="Bold" VerticalAlignment="Center" Margin="4,0,10,0"/>
-      <TextBlock x:Name="TxtTitle" Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0" MinWidth="0"
-                 TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
-      <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock x:Name="TxtResolution" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12" TextWrapping="NoWrap"
+      <!-- 左块：第一行菜单+TMPV+文件名，第二行文件名下方分辨率·解码 -->
+      <Grid Grid.Column="0" Margin="14,5,10,5" VerticalAlignment="Center">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Button x:Name="BtnMainMenu" Grid.Row="0" Grid.Column="0" Padding="5,5" ToolTip="主菜单" Click="OnMainMenu">
+          <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
+                StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                Data="M3,6 L21,6 M3,12 L21,12 M3,18 L21,18"/>
+        </Button>
+        <TextBlock Grid.Row="0" Grid.Column="1" Text="TMPV" FontWeight="Bold" VerticalAlignment="Center" Margin="6,0,10,0"/>
+        <TextBlock x:Name="TxtTitle" Grid.Row="0" Grid.Column="2" VerticalAlignment="Center" MinWidth="0"
+                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
+        <TextBlock x:Name="TxtResolution" Grid.Row="1" Grid.Column="2" FontSize="11" MinHeight="14"
+                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                    Foreground="{DynamicResource MutedBrush}"/>
-        <Button x:Name="BtnTheme" Padding="5,5" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
+      </Grid>
+      <!-- 右块：图标间距放宽，距右边缘留边距，任何宽度完整显示 -->
+      <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                  HorizontalAlignment="Right" Margin="0,0,12,0">
+<Button x:Name="BtnTheme" Padding="6,6" Margin="2,0" ToolTip="白天 / 夜晚" Click="OnThemeToggle">
           <Path x:Name="ThemeIcon" Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"/>
         </Button>
-        <Button x:Name="BtnSettings" Padding="5,5" ToolTip="设置" Click="OnSettings">
+        <Button x:Name="BtnSettings" Padding="6,6" Margin="2,0" ToolTip="设置" Click="OnSettings">
           <Grid Width="17" Height="17">
             <Path Stretch="Uniform" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.7"
                   StrokeLineJoin="Round" Data="M12.00,4.25 L12.85,4.30 Q13.28,3.90 13.97,2.86 L15.91,3.51 Q15.84,4.75 15.95,5.33 A7.75 7.75 0 0 1 17.48,6.52 L18.05,7.15 Q18.63,7.18 19.85,6.93 L20.77,8.76 Q19.84,9.59 19.51,10.07 A7.75 7.75 0 0 1 19.75,12.00 L19.70,12.85 Q20.10,13.28 21.14,13.97 L20.49,15.91 Q19.25,15.84 18.67,15.95 A7.75 7.75 0 0 1 17.48,17.48 L16.85,18.05 Q16.82,18.63 17.07,19.85 L15.24,20.77 Q14.41,19.84 13.93,19.51 A7.75 7.75 0 0 1 12.00,19.75 L11.15,19.70 Q10.72,20.10 10.03,21.14 L8.09,20.49 Q8.16,19.25 8.05,18.67 A7.75 7.75 0 0 1 6.52,17.48 L5.95,16.85 Q5.37,16.82 4.15,17.07 L3.23,15.24 Q4.16,14.41 4.49,13.93 A7.75 7.75 0 0 1 4.25,12.00 L4.30,11.15 Q3.90,10.72 2.86,10.03 L3.51,8.09 Q4.75,8.16 5.33,8.05 A7.75 7.75 0 0 1 6.52,6.52 L7.15,5.95 Q7.18,5.37 6.93,4.15 L8.76,3.23 Q9.59,4.16 10.07,4.49 A7.75 7.75 0 0 1 12.00,4.25 Z"/>
@@ -45,27 +59,27 @@
                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
         </Button>
-        <Button x:Name="BtnPlaylistToggle" Padding="5,5" ToolTip="播放列表" Click="OnPlaylistToggle">
+        <Button x:Name="BtnPlaylistToggle" Padding="6,6" Margin="2,0" ToolTip="播放列表" Click="OnPlaylistToggle">
           <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M3,4 L21,4 L21,20 L3,20 Z M15,4 L15,20"/>
         </Button>
-        <Button x:Name="BtnPin" Padding="5,5" ToolTip="窗口置顶" Click="OnPin">
+        <Button x:Name="BtnPin" Padding="6,6" Margin="2,0" ToolTip="窗口置顶" Click="OnPin">
           <Path x:Name="PinIcon" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" StrokeLineJoin="Round" Data="M9,4 L15,4 L14,11 L17,14 L7,14 L10,11 Z M12,14 L12,21"/>
         </Button>
-        <Button Padding="5,5" ToolTip="最小化" Click="OnMinimize">
+        <Button Padding="6,6" Margin="2,0" ToolTip="最小化" Click="OnMinimize">
           <Path Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M4,12 L20,12"/>
         </Button>
-        <Button Padding="5,5" ToolTip="最大化 / 还原" Click="OnMaximize">
+        <Button Padding="6,6" Margin="2,0" ToolTip="最大化 / 还原" Click="OnMaximize">
           <Path x:Name="MaxIcon" Width="12" Height="12" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M5,5 L19,5 L19,19 L5,19 Z"/>
         </Button>
-        <Button Padding="5,5" ToolTip="关闭" Click="OnClose">
+        <Button Padding="6,6" Margin="2,0" ToolTip="关闭" Click="OnClose">
           <Path Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
                 StrokeThickness="1.8" Data="M5,5 L19,19 M19,5 L5,19"/>
         </Button>
-      </StackPanel>
+            </StackPanel>
     </Grid>
 
     <!-- 主体：左视频+底部，右播放列表整高 -->
@@ -104,7 +118,7 @@
             <Button x:Name="BtnDuration" Grid.Column="2" Content="00:00"
                     ToolTip="总时长 / 剩余时间" Click="OnDurationToggle"/>
           </Grid>
-          <!-- 按钮往两边放：左组靠左，右组靠右、右端对齐播放列表分界线；窄时右组换到第二行仍靠右 -->
+          <!-- 按钮往两边放：左组靠左，右组靠右、右端对齐播放列表分界线；窄时全部按钮流式排满第一行再换第二行 -->
           <Grid x:Name="ToolbarGrid" Margin="0,6,0,0">
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -112,8 +126,8 @@
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel x:Name="ToolbarLeft" Grid.Row="0" Grid.Column="0"
-                        Orientation="Horizontal" HorizontalAlignment="Left">
+            <WrapPanel x:Name="ToolbarLeft" Grid.Row="0" Grid.Column="0"
+                       Orientation="Horizontal" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Margin="0,0,18,0">
               <Button x:Name="BtnPrev" ToolTip="上一个视频 [" Click="OnPrev">
                 <Path Width="16" Height="16" Stretch="Uniform" Stroke="{DynamicResource TextBrush}"
@@ -139,7 +153,7 @@
                     StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                     Data="M20,12 A8,8 0 1 1 18,6 M18,2 L18,7 L13,7"/>
             </Button>
-            </StackPanel>
+            </WrapPanel>
             <StackPanel x:Name="ToolbarRight" Grid.Row="0" Grid.Column="2"
                         Orientation="Horizontal" HorizontalAlignment="Right">
             <Button x:Name="BtnSubtitle" ToolTip="字幕 S" Click="OnSubtitleMenu" Margin="0,0,14,0">
