@@ -183,6 +183,9 @@ public partial class MainWindow : Window
                 PlayIndex(PlaylistBox.SelectedIndex);
         };
         VideoHostSlot.Content = _host;
+        // 右键倍速恢复 1.00×、右键音量恢复 100（不弹菜单，内部子窗口同步）
+        BtnSpeed.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetSpeed(); };
+        BtnVolume.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetVolume(); };
         _host.MouseMessage += OnVideoMouse;
         _host.KeyMessage += OnVideoKey;
         _host.AllowDrop = true; // 拖到视频画面上也能打开（原生子窗不转发 WPF Drop）
@@ -806,6 +809,7 @@ public partial class MainWindow : Window
 
     private Popup? _speedPopup;
     private readonly List<(double Value, Button Btn, bool Regular)> _speedPanelButtons = new();
+    private readonly List<(TextBox Box, bool Regular)> _speedCustomBoxes = new();
     private System.Windows.Shapes.Path? _volumeSpeakerPath;
     private TextBlock? _volumeNumber;
     private Slider? _volumeSlider;
@@ -825,7 +829,7 @@ public partial class MainWindow : Window
         var popup = new Popup { PlacementTarget = BtnSpeed, Placement = PlacementMode.Top, StaysOpen = false, AllowsTransparency = true };
         popup.Opened += (_, _) => _barPopupOpen = true;
         popup.Closed += (_, _) => _barPopupOpen = false;
-        _speedPanelButtons.Clear();
+        _speedPanelButtons.Clear(); _speedCustomBoxes.Clear();
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
@@ -833,6 +837,7 @@ public partial class MainWindow : Window
             v => { _s.RegularSpeed = v; _mpv.SetDouble("speed", v); BtnSpeed.Content = $"{v:0.00}×"; _s.Save(); popup.IsOpen = false; }, 0));
         grid.Children.Add(SpeedColumn("长按倍速", new[] { 1.5, 2.0, 2.5, 3.0, 4.0 }, _s.LongPressSpeed,
             v => { _s.LongPressSpeed = v; _s.Save(); popup.IsOpen = false; }, 1));
+        grid.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetSpeed(); };
         popup.Child = ThemedPopupBorder(grid);
         popup.Closed += (_, _) => _speedPopupClosedAt = DateTime.Now;
         _speedPopup = popup;
@@ -860,6 +865,7 @@ public partial class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center };
+        _speedCustomBoxes.Add((custom, col == 0));
         custom.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter && double.TryParse(custom.Text, out double v) && v > 0)
@@ -891,6 +897,30 @@ public partial class MainWindow : Window
         if (!el.IsVisible || el.ActualWidth <= 0) return false;
         var p = e.GetPosition(el);
         return p.X >= -4 && p.Y >= -4 && p.X <= el.ActualWidth + 4 && p.Y <= el.ActualHeight + 4;
+    }
+    /// <summary>右键倍速恢复 1.00×：设置、mpv 实际速度、工具栏、倍速子窗口
+    /// 勾选与自定义框同一调用内同步。长按倍速进行中只改常规值，松开即恢复 1.00×。</summary>
+    private void ResetSpeed()
+    {
+        _s.RegularSpeed = 1.0; _s.Save();
+        if (!_longSpeedActive) _mpv.SetDouble("speed", 1.0);
+        BtnSpeed.Content = "1.00×";
+        foreach (var (value, btn, regular) in _speedPanelButtons)
+        {
+            double cur = regular ? _s.RegularSpeed : _s.LongPressSpeed;
+            btn.Content = $"{value:0.00}×" + (Math.Abs(value - cur) < 0.001 ? "  ✓" : "");
+        }
+        foreach (var (box, regular) in _speedCustomBoxes)
+            box.Text = (regular ? _s.RegularSpeed : _s.LongPressSpeed).ToString("0.0");
+        Prompt("倍速 1.00×");
+    }
+    /// <summary>右键音量恢复 100：mpv、工具栏数字/图标、音量子窗口
+    /// 数字/滑杆/喇叭同一调用内同步（SetVolume 内完成）。</summary>
+    private void ResetVolume()
+    {
+        _volumeBeforeMute = 100;
+        _s.Volume = 100; _s.Save();
+        SetVolume(100);
     }
     private void StepSpeed(int delta)
     {
@@ -953,6 +983,7 @@ public partial class MainWindow : Window
         panel.Children.Add(speakerBtn);
         _volumeSpeakerPath = speaker; _volumeNumber = number;
         _volumeSlider = slider; _volumeSpeakerBtn = speakerBtn;
+        panel.PreviewMouseRightButtonDown += (_, e) => { e.Handled = true; ResetVolume(); };
         popup.Child = ThemedPopupBorder(panel);
         popup.Closed += (_, _) => _volumePopupClosedAt = DateTime.Now;
         _volumePopup = popup;
