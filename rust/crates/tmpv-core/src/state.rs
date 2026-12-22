@@ -75,7 +75,6 @@ pub enum Effect {
     /// 窗口矩形调整（无边框进入/退出、播放列表开关）。
     SetWindowRect(Rect),
     SetFullscreen(bool),
-    SetPlaylistVisible(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -210,8 +209,8 @@ impl AppState {
                 effects.push(Effect::SetMuted(self.muted));
             }
             Action::TogglePlaylist => {
+                // 播放列表显隐只由 UI 状态驱动，不发无实际作用的平台效果。
                 self.playlist_open = !self.playlist_open;
-                effects.push(Effect::SetPlaylistVisible(self.playlist_open));
             }
             Action::ToggleBorderless { window, video } => {
                 if self.window_mode == WindowMode::Borderless {
@@ -220,7 +219,6 @@ impl AppState {
                         self.playlist_open = playlist_open;
                         self.window_mode = WindowMode::Normal;
                         effects.push(Effect::SetWindowRect(rect));
-                        effects.push(Effect::SetPlaylistVisible(playlist_open));
                     }
                 } else if self.window_mode == WindowMode::Normal {
                     let (record, target) =
@@ -228,7 +226,6 @@ impl AppState {
                     self.borderless = Some(record);
                     self.playlist_open = false;
                     self.window_mode = WindowMode::Borderless;
-                    effects.push(Effect::SetPlaylistVisible(false));
                     effects.push(Effect::SetWindowRect(target));
                 }
             }

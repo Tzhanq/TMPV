@@ -21,7 +21,7 @@ impl WindowBackend for WindowsBackend {
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities {
             platform: "Windows",
-            video_backend: "libmpv D3D11 Render API + DirectComposition 上层视频视觉（只盖视频区）",
+            video_backend: "libmpv D3D11 Render API + DirectComposition 下层视频视觉（GPUI 透明界面在上层）",
             borderless: Support::Unverified,
             fullscreen_edge_popups: Support::Unverified,
             overall_transparency: Support::Unverified,

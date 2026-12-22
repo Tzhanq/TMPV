@@ -26,6 +26,7 @@ cargo run -p tmpv-app -- --smoke   # 无头冒烟：只验证 libmpv
 - Linux 视频层未打通：GPUI Linux（wgpu）不暴露 GL 上下文/原生子表面，
   libmpv OpenGL/EGL 帧进窗口的路径待验证；界面视频区如实显示状态，
   不放假画面。软件渲染仅作验证/兜底。
-- Windows D3D11 + DirectComposition 代码结构已备，未实机验证；
+- Windows 视频在下层、GPUI 透明界面在上层（vendored patch
+  `gpui_renderer_d3d11` 一行，见 `vendor/README.md`）；未实机验证；
   `.github/workflows/windows-build.yml` 只做构建检查。
 - macOS 未实现、未验证。

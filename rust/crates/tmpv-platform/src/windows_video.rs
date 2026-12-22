@@ -1,13 +1,13 @@
 //! Windows 视频层：libmpv D3D11 Render API + DirectComposition。
 //!
-//! 路线说明（2026-12-22 查 GPUI 0.3.0 源码确认）：
-//! GPUI 的 D3D11 渲染器用 `CreateTargetForHwnd(hwnd, false)` 占同一
-//! HWND 的 DirectComposition 下层。Iris 把 GPUI 改到上层、视频放下层，
-//! 需要 vendored patch。本原型反过来：视频视觉放上层
-//! （`CreateTargetForHwnd(hwnd, true)`），只覆盖视频区矩形，顶栏、
-//! 工具栏、播放列表在矩形之外不受影响，因此不需要 patch GPUI。
-//! 代价：以后全屏时工具栏要叠在视频上，需要再评估 patch 或
-//! 隐藏视频视觉等方案；当前阶段不冒充已解决。
+//! 路线（用户 2026-12-22 确认「视频放下面」）：同一 HWND 两层
+//! DirectComposition 目标——下层给本模块的原生视频，上层给 GPUI
+//! 透明界面。GPUI 0.3.0 的 D3D11 渲染器默认占下层，经 vendored
+//! patch 一行（`CreateTargetForHwnd(hwnd, true)`）改到上层，
+//! 见 `vendor/README.md`。本模块用 `CreateTargetForHwnd(hwnd, false)`
+//! 占下层，只覆盖视频区矩形；界面视频区透明露出下层画面，
+//! 顶栏/工具栏/播放列表不透明。全屏时工具栏/播放列表弹出来
+//! 盖在视频上，视频不缩不动。
 //!
 //! 线程模型：独立渲染线程持有 D3D11 设备、交换链与 mpv 渲染上下文；
 //! mpv update callback 只唤醒线程；布局更新只保留最新矩形。
@@ -34,7 +34,7 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
@@ -99,12 +99,15 @@ impl VideoLayer {
             RenderHandle::new_d3d11(player, device.as_raw())
                 .map_err(|e| format!("mpv D3D11 渲染上下文创建失败：{e}"))?
         };
+        // DirectComposition 目标/视觉同步创建：失败直接返回 Err，
+        // 组装层把原因写进界面状态文字，不静默黑屏。
+        let comp = create_composition(hwnd, &device)?;
         let thread_wake = Arc::clone(&wake);
         let thread = std::thread::Builder::new()
             .name("tmpv-video".into())
             .spawn(move || {
-                if let Err(err) = run(hwnd, device, render, rx, &thread_wake) {
-                    eprintln!("Windows 视频层退出：{err}");
+                if let Err(err) = run(device, render, comp, rx, &thread_wake) {
+                    log_line(&format!("Windows 视频层退出：{err}"));
                 }
             })
             .map_err(|e| format!("视频渲染线程创建失败：{e}"))?;
@@ -159,33 +162,71 @@ struct Surface {
     height: u32,
 }
 
-fn run(
-    hwnd: isize,
-    device: ID3D11Device,
-    render: RenderHandle,
-    rx: Receiver<Msg>,
-    wake: &Arc<Wake>,
-) -> Result<(), String> {
+struct Composition {
+    device: IDCompositionDevice,
+    visual: IDCompositionVisual,
+    // 目标必须与视觉同存活。
+    _target: IDCompositionTarget,
+}
+
+// SAFETY: Composition 在主线程创建后整体移交渲染线程，之后只在
+// 渲染线程使用；DirectComposition 对象支持跨线程调用（free-threaded）。
+unsafe impl Send for Composition {}
+
+fn create_composition(hwnd: isize, device: &ID3D11Device) -> Result<Composition, String> {
     let hwnd = HWND(hwnd as *mut c_void);
     let dxgi_device: IDXGIDevice = device
         .cast()
         .map_err(|e| format!("IDXGIDevice 获取失败：{e}"))?;
-    // SAFETY: dxgi_device 有效；topmost=true 把视频视觉放 GPUI 之上，
-    // 只覆盖视频区矩形（见模块说明）。
+    // SAFETY: dxgi_device 有效；topmost=false 把视频视觉放下层，
+    // GPUI 透明界面经 vendored patch 在上层（见模块说明）。
     let comp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }
         .map_err(|e| format!("DirectComposition 设备创建失败：{e}"))?;
-    let comp_target: IDCompositionTarget =
-        unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }
-            .map_err(|e| format!("DirectComposition 目标创建失败：{e}"))?;
+    let comp_target: IDCompositionTarget = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }
+        .map_err(|e| format!("DirectComposition 目标创建失败：{e}"))?;
     let comp_visual: IDCompositionVisual = unsafe { comp_device.CreateVisual() }
         .map_err(|e| format!("DirectComposition 视觉创建失败：{e}"))?;
     unsafe { comp_target.SetRoot(&comp_visual) }
         .map_err(|e| format!("DirectComposition SetRoot 失败：{e}"))?;
+    Ok(Composition {
+        device: comp_device,
+        visual: comp_visual,
+        _target: comp_target,
+    })
+}
+
+/// 诊断日志：写到 exe 同目录 tmpv-video.log（失败静默，不影响播放）。
+fn log_line(message: &str) {
+    use std::io::Write;
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("tmpv-video.log"))
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+fn run(
+    device: ID3D11Device,
+    render: RenderHandle,
+    comp: Composition,
+    rx: Receiver<Msg>,
+    wake: &Arc<Wake>,
+) -> Result<(), String> {
+    let comp_device = comp.device;
+    let comp_visual = comp.visual;
+    let _comp_target = comp._target;
 
     // SAFETY: wake 在本线程存活期间有效，退出前清除回调。
     unsafe { render.set_update_callback(Some(on_mpv_update), Arc::as_ptr(wake) as *mut c_void) };
 
     let mut surface: Option<Surface> = None;
+    let mut presented_once = false;
     let mut rect: Option<(Rect, f32)> = None;
     let mut dirty_layout = false;
 
@@ -226,6 +267,13 @@ fn run(
                 .map_err(|e| format!("交换链 Present 失败：{e}"))?;
             render.report_swap();
             presented = true;
+            if !presented_once {
+                presented_once = true;
+                log_line(&format!(
+                    "首帧已 Present：{}x{}",
+                    surface.width, surface.height
+                ));
+            }
         }
 
         if !presented && !wake.try_take() {
@@ -333,7 +381,8 @@ fn create_swap_chain(
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        // 视频不透明：忽略 alpha，避免 mpv 写出的 alpha=0 让画面被合成成透明。
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         Flags: 0,
     };
     // SAFETY: device 与 desc 有效。

@@ -24,6 +24,11 @@ tmpv-player = { path = "crates/tmpv-player" }
 tmpv-platform = { path = "crates/tmpv-platform" }
 tmpv-ui = { path = "crates/tmpv-ui" }
 
+# 视频放下层、GPUI 透明界面放上层：只 patch D3D11 渲染器小包一行
+# （CreateTargetForHwnd topmost false→true），维护方法见 vendor/README.md。
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

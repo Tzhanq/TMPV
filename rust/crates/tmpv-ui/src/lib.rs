@@ -174,7 +174,8 @@ impl Render for TmpvView {
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlaylist, cx))),
             );
 
-        // 视频区：原生图层未打通前如实显示状态，不放假画面。
+        // 视频区：视频在下层原生图层，界面此处透明露出画面；
+        // 只有视频层未打通（note 非空）时才黑底如实显示状态，不放假画面。
         let video_area = div()
             .flex_1()
             .flex()
@@ -182,18 +183,20 @@ impl Render for TmpvView {
             .items_center()
             .justify_center()
             .gap(px(8.0))
-            .when(!self.video_layer_note.is_empty(), |el| el.bg(rgb(0x000000)))
-            .child(div().text_color(rgb(0xffffff)).child(match kind {
-                MediaKind::StillImage => "图片".to_string(),
-                MediaKind::AnimatedImage => "动图".to_string(),
-                MediaKind::Audio => "音频".to_string(),
-                _ => "视频区".to_string(),
-            }))
-            .child(
-                div()
-                    .text_color(rgb(0x9aa4b2))
-                    .child(self.video_layer_note.clone()),
-            );
+            .when(!self.video_layer_note.is_empty(), |el| {
+                el.bg(rgb(0x000000))
+                    .child(div().text_color(rgb(0xffffff)).child(match kind {
+                        MediaKind::StillImage => "图片".to_string(),
+                        MediaKind::AnimatedImage => "动图".to_string(),
+                        MediaKind::Audio => "音频".to_string(),
+                        _ => "视频区".to_string(),
+                    }))
+                    .child(
+                        div()
+                            .text_color(rgb(0x9aa4b2))
+                            .child(self.video_layer_note.clone()),
+                    )
+            });
 
         // 右侧播放列表：满高，当前项高亮。
         let mut playlist = div()
@@ -329,11 +332,12 @@ impl Render for TmpvView {
             )),
         );
 
+        // 根节点不设底色：视频区必须透明露出下层原生视频；
+        // 顶栏/工具栏/播放列表各自不透明底色。
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(palette.bg))
             .child(top_bar)
             .child(middle)
             .child(toolbar)

@@ -3,11 +3,17 @@
 //! 用法：tmpv [媒体文件...]
 //! 无显示环境冒烟：tmpv --smoke（只验证 libmpv 创建与版本，不开窗口）
 
+// 正式版（release）不弹控制台窗口；debug 保留控制台方便看日志。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Bounds, QuitMode, TaskExt, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext, Bounds, QuitMode, TaskExt, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
 use tmpv_core::{Action, AppState, Effect};
 use tmpv_player::Player;
 use tmpv_ui::TmpvView;
@@ -43,7 +49,8 @@ fn main() {
     let sink = Box::new(move |effects: Vec<Effect>| {
         dispatch_effects(&sink_player, effects);
     });
-    dispatch_effects(&player, initial_effects);
+    // 初始文件不在这里加载：vo=libmpv 时必须先建渲染上下文再 loadfile，
+    // 否则 mpv 没有视频输出、只有声音。等窗口里视频层 attach 完再发。
 
     // Windows：硬解走 d3d11va，与视频层同一 D3D11 设备直通。
     #[cfg(target_os = "windows")]
@@ -62,12 +69,20 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(480.0), px(300.0))),
+                    // Windows：视频在下层原生图层，界面背景透明露出画面；
+                    // 其他平台视频层未打通，保持不透明，不透出桌面。
+                    #[cfg(target_os = "windows")]
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    #[cfg(not(target_os = "windows"))]
+                    window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 },
                 move |window, cx| {
                     cx.new(|_| {
                         let view = TmpvView::new(state, sink, note);
-                        attach_video_layer(view, window, &layer_player)
+                        let view = attach_video_layer(view, window, &layer_player);
+                        dispatch_effects(&layer_player, initial_effects);
+                        view
                     })
                 },
             )
@@ -79,10 +94,10 @@ fn main() {
 fn dispatch_effects(player: &Option<Rc<RefCell<Player>>>, effects: Vec<Effect>) {
     for effect in effects {
         match &effect {
-            Effect::SetWindowRect(_) | Effect::SetFullscreen(_) | Effect::SetPlaylistVisible(_) => {
-                // 窗口类效果归平台层；原型阶段平台层未接 GPUI 窗口，
-                // 如实记录，不假装已生效。
-                eprintln!("平台效果未接线（原型）：{effect:?}");
+            Effect::SetWindowRect(_) | Effect::SetFullscreen(_) => {
+                // 窗口类效果归平台层；全屏已由 UI 调 GPUI 窗口切换，
+                // 无边框矩形待平台接线。未接线前静默，不刷控制台、
+                // 不假装已生效（状态如实标注在平台能力说明里）。
             }
             _ => {
                 if let Some(player) = player
@@ -133,18 +148,22 @@ fn attach_video_layer(
 ) -> TmpvView {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Some(player) = player else {
+        let mut view = view;
+        view.video_layer_note = "视频层未创建：libmpv 初始化失败".into();
         return view;
     };
     let hwnd = match HasWindowHandle::window_handle(window) {
         Ok(handle) => match handle.as_raw() {
             RawWindowHandle::Win32(win32) => win32.hwnd.get(),
             _ => {
-                eprintln!("Windows 视频层：非 Win32 窗口句柄");
+                let mut view = view;
+                view.video_layer_note = "视频层创建失败：非 Win32 窗口句柄".into();
                 return view;
             }
         },
         Err(err) => {
-            eprintln!("Windows 视频层：窗口句柄获取失败：{err}");
+            let mut view = view;
+            view.video_layer_note = format!("视频层创建失败：窗口句柄获取失败：{err}");
             return view;
         }
     };
@@ -161,7 +180,8 @@ fn attach_video_layer(
             view
         }
         Err(err) => {
-            eprintln!("Windows 视频层创建失败：{err}");
+            let mut view = view;
+            view.video_layer_note = format!("视频层创建失败：{err}");
             view
         }
     }
