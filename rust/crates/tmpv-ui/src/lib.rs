@@ -10,8 +10,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
-    Action, AppState, Effect, Orientation, PLAYLIST_WIDTH, PlaybackStatus, Rect, Size,
-    TOOLBAR_HEIGHT, TOP_BAR_HEIGHT, WindowMode, video_rect_with_playlist,
+    Action, AppState, Effect, Orientation, PlaybackStatus, Rect, Size, TOOLBAR_HEIGHT,
+    TOP_BAR_HEIGHT, WindowMode, playlist_width_for_window, toolbar_scale_for_window,
+    video_rect_with_playlist,
 };
 
 /// 效果回调：组装层注入，负责把播放类效果给 player、窗口类给 platform。
@@ -132,10 +133,23 @@ fn button(
     palette: &Palette,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
+    button_scaled(id, label, palette, active, 1.0)
+}
+
+/// 等比挤压按钮：小窗口字号/内边距同比例缩小，文字完整不截断。
+fn button_scaled(
+    id: &'static str,
+    label: String,
+    palette: &Palette,
+    active: bool,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .px(px(10.0))
-        .py(px(6.0))
+        .px(px(10.0 * scale))
+        .py(px(6.0 * scale))
+        .text_size(px(14.0 * scale))
+        .whitespace_nowrap()
         .rounded(px(6.0))
         .bg(rgb(if active {
             palette.accent
@@ -173,6 +187,8 @@ impl Render for TmpvView {
         // 全屏视频铺满全窗口；面板弹出盖在上面，视频不缩不动。
         let size = window.bounds().size;
         let window_rect = Rect::new(0.0, 0.0, f32::from(size.width), f32::from(size.height));
+        // 播放列表宽随窗口等比缩放，UI 渲染与视频矩形共用同一值。
+        let playlist_width = playlist_width_for_window(window_rect.size.width);
         let rect = if fullscreen {
             window_rect
         } else {
@@ -180,7 +196,7 @@ impl Render for TmpvView {
                 window_rect,
                 TOP_BAR_HEIGHT,
                 TOOLBAR_HEIGHT,
-                PLAYLIST_WIDTH,
+                playlist_width,
                 self.state.playlist_open,
             )
         };
@@ -219,6 +235,10 @@ impl Render for TmpvView {
                 div()
                     .id("open-files")
                     .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_color(rgb(palette.muted))
                     .child(current_name)
                     .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
@@ -300,7 +320,7 @@ impl Render for TmpvView {
         let mut playlist = div()
             .flex()
             .flex_col()
-            .w(px(PLAYLIST_WIDTH))
+            .w(px(playlist_width))
             .h_full()
             .bg(rgb(palette.surface))
             .p(px(8.0))
@@ -331,50 +351,56 @@ impl Render for TmpvView {
         }
 
         // 底部工具栏：只在视频区下方；静图隐藏进度/倍速（已确认照片范围）。
+        // 小窗口工具栏等比挤压：字号/间距/内边距同比例，按钮不丢、文字不截。
+        let tb_scale = toolbar_scale_for_window(window_rect.size.width);
         let mut toolbar = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(8.0 * tb_scale))
             .h(px(TOOLBAR_HEIGHT))
-            .px(px(12.0))
+            .px(px(12.0 * tb_scale))
             .bg(rgb(palette.surface))
             .child(
-                button("prev", "上一项".to_string(), &palette, false).on_click(
+                button_scaled("prev", "上一项".to_string(), &palette, false, tb_scale).on_click(
                     cx.listener(|view, _, _, cx| view.dispatch(Action::PreviousItem, cx)),
                 ),
             )
             .child(
-                button(
+                button_scaled(
                     "play",
                     if playing { "暂停" } else { "播放" }.to_string(),
                     &palette,
                     playing,
+                    tb_scale,
                 )
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlayPause, cx))),
             )
             .child(
-                button("next", "下一项".to_string(), &palette, false)
+                button_scaled("next", "下一项".to_string(), &palette, false, tb_scale)
                     .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::NextItem, cx))),
             );
         if kind.shows_playback_controls() {
             toolbar = toolbar
                 .child(
-                    button("seek-back", "-5s".to_string(), &palette, false).on_click(
-                        cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(-5.0), cx)),
-                    ),
+                    button_scaled("seek-back", "-5s".to_string(), &palette, false, tb_scale)
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(-5.0), cx)),
+                        ),
                 )
                 .child(
-                    button("seek-fwd", "+5s".to_string(), &palette, false).on_click(
-                        cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(5.0), cx)),
-                    ),
+                    button_scaled("seek-fwd", "+5s".to_string(), &palette, false, tb_scale)
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(5.0), cx)),
+                        ),
                 )
                 .child(
-                    button(
+                    button_scaled(
                         "speed",
                         format!("{:.2}×", self.state.effective_speed()),
                         &palette,
                         false,
+                        tb_scale,
                     )
                     .on_click(cx.listener(|view, _, _, cx| {
                         // 常规倍速档位循环：0.50/1.00/1.50/2.00/3.00（已确认规格）。
@@ -389,46 +415,53 @@ impl Render for TmpvView {
                     })),
                 )
                 .child(
-                    button("volume-down", "音量-".to_string(), &palette, false).on_click(
-                        cx.listener(|view, _, _, cx| {
-                            let volume = view.state.volume - 10.0;
-                            view.dispatch(Action::SetVolume(volume), cx);
-                        }),
-                    ),
+                    button_scaled(
+                        "volume-down",
+                        "音量-".to_string(),
+                        &palette,
+                        false,
+                        tb_scale,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let volume = view.state.volume - 10.0;
+                        view.dispatch(Action::SetVolume(volume), cx);
+                    })),
                 )
                 .child(
                     div()
                         .text_color(rgb(palette.muted))
+                        .text_size(px(14.0 * tb_scale))
                         .child(format!("{:.0}", self.state.volume)),
                 )
                 .child(
-                    button("volume-up", "音量+".to_string(), &palette, false).on_click(
-                        cx.listener(|view, _, _, cx| {
+                    button_scaled("volume-up", "音量+".to_string(), &palette, false, tb_scale)
+                        .on_click(cx.listener(|view, _, _, cx| {
                             let volume = view.state.volume + 10.0;
                             view.dispatch(Action::SetVolume(volume), cx);
-                        }),
-                    ),
+                        })),
                 );
         }
         toolbar = toolbar.child(
-            button(
+            button_scaled(
                 "fullscreen",
                 if fullscreen { "退出全屏" } else { "全屏" }.to_string(),
                 &palette,
                 fullscreen,
+                tb_scale,
             )
             .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx))),
         );
 
-        // 根节点不透明底色：只有视频区按规则透明，其余区域
-        // （含播放列表隐藏后空出的位置）都不透出桌面。
+        // 根节点绝不能有不透明底色：它会整窗盖住下层视频
+        // （黑主题黑屏、白主题白屏的根因）。不透明由各区域自己负责：
+        // 顶栏/工具栏/播放列表自带底色，视频区无媒体时黑底、
+        // 有媒体且视频层就绪时透明露出下层画面，与主题无关。
         let root = div()
             .id("root")
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(palette.bg))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 if !paths.is_empty() {

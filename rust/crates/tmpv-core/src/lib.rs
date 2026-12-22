@@ -10,7 +10,8 @@ pub mod state;
 
 pub use geometry::{
     BorderlessRecord, FullscreenPanels, Orientation, PLAYLIST_WIDTH, Rect, Size, TOOLBAR_HEIGHT,
-    TOP_BAR_HEIGHT, fullscreen_panels_next, min_window_size, video_rect_with_playlist,
+    TOP_BAR_HEIGHT, fullscreen_panels_next, min_window_size, playlist_width_for_window,
+    toolbar_scale_for_window, video_rect_with_playlist,
 };
 pub use media::MediaKind;
 pub use playlist::{Playlist, PlaylistItem};

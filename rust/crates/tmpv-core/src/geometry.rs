@@ -93,6 +93,25 @@ pub fn fit_rect(container: Rect, media: Size) -> Rect {
 pub const TOP_BAR_HEIGHT: f32 = 40.0;
 pub const TOOLBAR_HEIGHT: f32 = 48.0;
 pub const PLAYLIST_WIDTH: f32 = 280.0;
+/// 播放列表最小宽：小窗口等比缩小但不窄到文字没法看。
+pub const PLAYLIST_MIN_WIDTH: f32 = 140.0;
+/// 播放列表最多占窗口宽的比例，保证视频区不被挤没。
+pub const PLAYLIST_MAX_FRACTION: f32 = 0.45;
+
+/// 播放列表宽度随窗口等比缩放：大窗口 280，小窗口按比例变窄，
+/// 下限 PLAYLIST_MIN_WIDTH 且不超过窗口宽的 PLAYLIST_MAX_FRACTION。
+/// 横竖屏、视频图片同一套（单一数据源，UI 与视频矩形共用）。
+pub fn playlist_width_for_window(window_width: f32) -> f32 {
+    (window_width * 0.28)
+        .clamp(PLAYLIST_MIN_WIDTH, PLAYLIST_WIDTH)
+        .min(window_width * PLAYLIST_MAX_FRACTION)
+}
+
+/// 工具栏等比挤压因子：窗口越小按钮字号/内边距等比缩小，
+/// 文字完整显示不截断、不丢按钮。
+pub fn toolbar_scale_for_window(window_width: f32) -> f32 {
+    (window_width / 900.0).clamp(0.5, 1.0)
+}
 
 /// 已确认规格：播放列表在右侧占满高；开关播放列表时视频不移动、
 /// 不变比例——因此视频区锚定左上角，列表只占右侧剩余宽度，
@@ -133,7 +152,7 @@ pub fn fullscreen_panels_next(
     let bottom = y >= window.height - FULLSCREEN_EDGE_TRIGGER
         || (current.bottom && y >= window.height - TOOLBAR_HEIGHT);
     let right = x >= window.width - FULLSCREEN_EDGE_TRIGGER
-        || (current.right && x >= window.width - PLAYLIST_WIDTH);
+        || (current.right && x >= window.width - playlist_width_for_window(window.width));
     FullscreenPanels { bottom, right }
 }
 
@@ -269,6 +288,24 @@ mod tests {
         assert!(right.right && !right.bottom);
         assert!(fullscreen_panels_next(right, (1800.0, 540.0), win).right);
         assert!(!fullscreen_panels_next(right, (1000.0, 540.0), win).right);
+    }
+
+    #[test]
+    fn playlist_width_scales_with_window() {
+        assert_eq!(playlist_width_for_window(1240.0), 280.0);
+        assert_eq!(playlist_width_for_window(800.0), 224.0);
+        // 横屏最小窗 480：列表缩到下限，视频区还剩 340。
+        assert_eq!(playlist_width_for_window(480.0), 140.0);
+        // 竖屏最小窗 370：不超过窗口 45%，视频区不被挤没。
+        assert_eq!(playlist_width_for_window(370.0), 140.0);
+        assert!(playlist_width_for_window(300.0) <= 300.0 * PLAYLIST_MAX_FRACTION);
+    }
+
+    #[test]
+    fn toolbar_scale_squeezes_proportionally() {
+        assert_eq!(toolbar_scale_for_window(1240.0), 1.0);
+        assert_eq!(toolbar_scale_for_window(450.0), 0.5);
+        assert!(toolbar_scale_for_window(480.0) < 0.6);
     }
 
     #[test]
