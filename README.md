@@ -55,7 +55,47 @@ TMPV 基于 MPV 播放内核，不大改内核，只添加真正需要的功能�
 - **上一帧 / 下一帧**：一帧一帧调整画面，方便找准画面截图。
 - 还有右侧播放列表、全屏、画面缩放拖动旋转、音量扩增到 500、Tab 媒体信息、字幕与音轨、白天/黑夜主题、背景图片皮肤、整体透明度、完整设置等功能。
 
-旧版功能图在 [`archive/csharp-wpf/docs/images/`](archive/csharp-wpf/docs/images/)。
+![鼠标中键无边框播放](archive/csharp-wpf/docs/images/borderless-playback.svg)
+
+*鼠标中键无边框播放：只剩视频画面。*
+
+![打开视频自动等比例缩放，没有黑边](archive/csharp-wpf/docs/images/normal-playback-no-black-bars.svg)
+
+*打开视频后播放器自动等比例缩放，播放画面没有黑边。*
+
+![设置图片为播放器背景](archive/csharp-wpf/docs/images/background-image-skin.svg)
+
+*设置图片为播放器背景：把自己喜欢的图片设为播放器背景皮肤，顶栏、底栏、播放列表都盖在图片上。*
+
+![快捷键设置：一个功能可以设置多个按键](archive/csharp-wpf/docs/images/shortcut-settings.svg)
+
+*快捷键设置：一个功能可以设置多个按键，任意一个都能触发。*
+
+![导出当前帧设置](archive/csharp-wpf/docs/images/export-frame-settings.svg)
+
+*导出当前帧：不止保存到用户设定的地址（默认当前用户桌面，可改保存位置），还会同时保存到粘贴板，可以直接粘贴；PNG/JPG 可选，按原始分辨率画质导出。*
+
+![鼠标设置](archive/csharp-wpf/docs/images/mouse-settings.svg)
+
+*鼠标设置：左键单击暂停/播放、左键双击全屏、中键单击无边框、侧键上一个/下一个、滚轮组合可自定义。*
+
+![播放设置](archive/csharp-wpf/docs/images/playback-settings.svg)
+
+*播放设置：常规倍速、长按倍速、长按触发时间、播放模式、打开方式、音频输出设备、续播、最近播放、画面比例跟随视频等开关。*
+
+![外观设置](archive/csharp-wpf/docs/images/appearance-settings.svg)
+
+*外观设置：语言、主题模式、主题颜色、整体透明度、背景图片皮肤、UI 样式、窗口位置。*
+
+![媒体详情](archive/csharp-wpf/docs/images/media-details.svg)
+
+*媒体详情：文件、大小、时长、容器、文件修改时间、视频输入信息、视频输出信息、音频与字幕，一目了然。*
+
+![Tab 媒体信息](archive/csharp-wpf/docs/images/media-info-overlay.svg)
+
+*按 Tab 在画面左上角叠加显示媒体信息，再按一次关闭。*
+
+界面轻量，流畅第一。界面语言可在设置 > 外观中切换中文 / English。
 
 ## 技术路线
 

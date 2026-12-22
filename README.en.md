@@ -49,7 +49,47 @@ Features implemented in the old version and being rebuilt to the same spec in Ru
 - **Previous/next frame** stepping;
 - Playlist, fullscreen, zoom/pan/rotate, volume boost to 500, Tab media overlay, subtitles/audio tracks, day/night themes, background image skin, overall transparency, full settings.
 
-Old-version feature images are in [`archive/csharp-wpf/docs/images/`](archive/csharp-wpf/docs/images/).
+![Middle-click borderless playback](archive/csharp-wpf/docs/images/borderless-playback.svg)
+
+*Middle-click borderless playback: only the video remains.*
+
+![Opens scaled proportionally with no black bars](archive/csharp-wpf/docs/images/normal-playback-no-black-bars.svg)
+
+*After opening a video, the player scales proportionally with no black bars.*
+
+![Set an image as the player background](archive/csharp-wpf/docs/images/background-image-skin.svg)
+
+*Set an image as the player background: use your favourite image as the player background skin, with the top bar, bottom bar and playlist over it.*
+
+![Shortcut settings: multiple keys per function](archive/csharp-wpf/docs/images/shortcut-settings.svg)
+
+*Shortcut settings: one function can have multiple keys, any of them triggers it.*
+
+![Export current frame settings](archive/csharp-wpf/docs/images/export-frame-settings.svg)
+
+*Export current frame: not only saves to the user-set location (current user's Desktop by default, location changeable), but also saves to the clipboard at the same time, ready to paste; PNG/JPG, at original resolution and quality.*
+
+![Mouse settings](archive/csharp-wpf/docs/images/mouse-settings.svg)
+
+*Mouse settings: left-click pause/play, double-click fullscreen, middle-click borderless, side buttons previous/next, customizable wheel combos.*
+
+![Playback settings](archive/csharp-wpf/docs/images/playback-settings.svg)
+
+*Playback settings: regular speed, long-press speed, trigger time, playback mode, open mode, audio output device, resume, recent playback, aspect-follows-video and other toggles.*
+
+![Appearance settings](archive/csharp-wpf/docs/images/appearance-settings.svg)
+
+*Appearance settings: language, theme mode, theme colour, overall transparency, background image skin, UI style, window position.*
+
+![Media details](archive/csharp-wpf/docs/images/media-details.svg)
+
+*Media details: file, size, duration, container, file modified time, video input info, video output info, audio and subtitles at a glance.*
+
+![Tab media info overlay](archive/csharp-wpf/docs/images/media-info-overlay.svg)
+
+*Press Tab to overlay media info at the top-left of the picture; press again to hide it.*
+
+Lightweight interface, smoothness first. Interface language can be switched between 中文 and English in Settings > Appearance.
 
 ## Tech
 
