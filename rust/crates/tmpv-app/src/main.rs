@@ -2,6 +2,7 @@
 //!
 //! 用法：tmpv [媒体文件...]
 //! 无显示环境冒烟：tmpv --smoke（只验证 libmpv 创建与版本，不开窗口）
+//! 开发日志：TMPV_DEBUG_LOG=1（默认关，错误走界面统一提示）
 
 // 正式版（release）不弹控制台窗口；debug 保留控制台方便看日志。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,14 +10,28 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::channel;
 
 use gpui::{
     App, AppContext, Bounds, QuitMode, TaskExt, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
-use tmpv_core::{Action, AppState, Effect, Size};
-use tmpv_player::Player;
+use tmpv_core::{Action, AppState, Effect, MediaKind, Size};
+use tmpv_player::{Player, PlayerEvent};
 use tmpv_ui::TmpvView;
+
+/// 组装层共享上下文：效果分发需要的平台句柄与加载代次。
+#[derive(Default)]
+struct Assembly {
+    /// 当前加载代次（事件泵据此标注事件，旧代次 core 丢弃）。
+    generation: Arc<AtomicU64>,
+    #[cfg(target_os = "windows")]
+    hwnd: std::cell::Cell<Option<isize>>,
+    #[cfg(target_os = "windows")]
+    scale: std::cell::Cell<f32>,
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +52,16 @@ fn main() {
         }
     };
 
+    let assembly = Rc::new(Assembly::default());
+    // 事件泵：libmpv 事件 → Action 通道 → UI 回灌 core。
+    let (event_tx, event_rx) = channel::<Action>();
+    if let Some(player) = &player {
+        match player.borrow().event_pump() {
+            Ok(pump) => spawn_event_pump(pump, event_tx, Arc::clone(&assembly.generation)),
+            Err(err) => eprintln!("事件泵创建失败（进度/状态不回灌）：{err}"),
+        }
+    }
+
     let mut state = AppState::default();
     let paths: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
     let initial_effects = if paths.is_empty() {
@@ -46,8 +71,9 @@ fn main() {
     };
 
     let sink_player = player.clone();
+    let sink_assembly = Rc::clone(&assembly);
     let sink = Box::new(move |effects: Vec<Effect>| {
-        dispatch_effects(&sink_player, effects);
+        dispatch_effects(&sink_player, &sink_assembly, effects)
     });
     // 初始文件不在这里加载：vo=libmpv 时必须先建渲染上下文再 loadfile，
     // 否则 mpv 没有视频输出、只有声音。等窗口里视频层 attach 完再发。
@@ -60,11 +86,14 @@ fn main() {
         eprintln!("hwdec 设置失败（将软解）：{err}");
     }
     let layer_player = player.clone();
+    let layer_assembly = Rc::clone(&assembly);
+    let mut event_rx = Some(event_rx);
 
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1240.0), px(720.0)), cx);
+            let event_rx = event_rx.take();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -78,10 +107,21 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    cx.new(|_| {
+                    cx.new(|cx| {
                         let view = TmpvView::new(state, sink, note);
-                        let view = attach_video_layer(view, window, &layer_player);
-                        dispatch_effects(&layer_player, initial_effects);
+                        let view = match event_rx {
+                            Some(rx) => view.with_event_receiver(rx),
+                            None => view,
+                        };
+                        let mut view =
+                            attach_video_layer(view, window, &layer_player, &layer_assembly);
+                        view.start_event_polling(cx);
+                        // 初始效果失败同样回灌状态，不吞掉。
+                        for feedback in
+                            dispatch_effects(&layer_player, &layer_assembly, initial_effects)
+                        {
+                            view.dispatch_feedback(feedback, cx);
+                        }
                         view
                     })
                 },
@@ -91,23 +131,134 @@ fn main() {
         });
 }
 
-fn dispatch_effects(player: &Option<Rc<RefCell<Player>>>, effects: Vec<Effect>) {
+/// 事件泵线程：wait_event → 翻译成 Action。代次取当前加载代次，
+/// 旧文件迟到事件由 core 按代次丢弃。尺寸属性成对到达才回灌。
+fn spawn_event_pump(
+    pump: tmpv_player::EventPump,
+    tx: std::sync::mpsc::Sender<Action>,
+    generation: Arc<AtomicU64>,
+) {
+    std::thread::Builder::new()
+        .name("tmpv-events".into())
+        .spawn(move || {
+            let mut width: Option<f64> = None;
+            loop {
+                let load_gen = generation.load(Ordering::SeqCst);
+                let action = match pump.wait_event(1.0) {
+                    PlayerEvent::FileLoaded => Some(Action::PlayerLoaded {
+                        generation: load_gen,
+                        kind: MediaKind::Unknown,
+                    }),
+                    PlayerEvent::EndFile {
+                        error: Some(message),
+                    } => Some(Action::PlayerFailed {
+                        generation: load_gen,
+                        message,
+                    }),
+                    PlayerEvent::EndFile { error: None } => Some(Action::PlayerEnded {
+                        generation: load_gen,
+                    }),
+                    PlayerEvent::PropertyChanged { name, value } => match name.as_str() {
+                        "time-pos" => Some(Action::PlayerProgress {
+                            generation: load_gen,
+                            position: value,
+                            duration: None,
+                        }),
+                        "duration" => Some(Action::PlayerProgress {
+                            generation: load_gen,
+                            position: None,
+                            duration: value,
+                        }),
+                        "pause" => value.map(|v| Action::PlayerPausedChanged {
+                            generation: load_gen,
+                            paused: v != 0.0,
+                        }),
+                        "dwidth" => {
+                            width = value;
+                            None
+                        }
+                        "dheight" => match (width, value) {
+                            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                                Some(Action::MediaSizeKnown(Size::new(w as f32, h as f32)))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    PlayerEvent::Shutdown => break,
+                    _ => None,
+                };
+                if let Some(action) = action
+                    && tx.send(action).is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .expect("事件泵线程创建");
+}
+
+/// 执行效果；失败回灌 Action 统一提示，不静默吞掉、不假装生效。
+fn dispatch_effects(
+    player: &Option<Rc<RefCell<Player>>>,
+    assembly: &Rc<Assembly>,
+    effects: Vec<Effect>,
+) -> Vec<Action> {
+    let mut feedback = Vec::new();
     for effect in effects {
         match &effect {
-            Effect::SetWindowRect(_) | Effect::SetFullscreen(_) => {
-                // 窗口类效果归平台层；全屏已由 UI 调 GPUI 窗口切换，
-                // 无边框矩形待平台接线。未接线前静默，不刷控制台、
-                // 不假装已生效（状态如实标注在平台能力说明里）。
+            Effect::LoadFile { generation, .. } => {
+                assembly.generation.store(*generation, Ordering::SeqCst);
+                if let Some(player) = player
+                    && let Err(err) = player.borrow().apply_effect(&effect)
+                {
+                    feedback.push(Action::PlayerFailed {
+                        generation: *generation,
+                        message: err.to_string(),
+                    });
+                }
+            }
+            Effect::SetWindowRect(rect) => {
+                // 无边框真移动窗口（Windows）；其他平台无入口不发此效果。
+                #[cfg(target_os = "windows")]
+                {
+                    if let Some(hwnd) = assembly.hwnd.get() {
+                        if let Err(err) = tmpv_platform::windows::set_window_rect(
+                            hwnd,
+                            *rect,
+                            assembly.scale.get(),
+                        ) {
+                            feedback.push(Action::EffectFailed { message: err });
+                        }
+                    } else {
+                        feedback.push(Action::EffectFailed {
+                            message: "窗口句柄未就绪，无边框未生效".into(),
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = rect;
+                    feedback.push(Action::EffectFailed {
+                        message: "当前平台无边框未实现".into(),
+                    });
+                }
+            }
+            Effect::SetFullscreen(_) => {
+                // 全屏由 UI 统一入口调 GPUI 窗口切换，此处不重复执行。
             }
             _ => {
                 if let Some(player) = player
                     && let Err(err) = player.borrow().apply_effect(&effect)
                 {
-                    eprintln!("播放效果执行失败：{err}");
+                    feedback.push(Action::EffectFailed {
+                        message: err.to_string(),
+                    });
                 }
             }
         }
     }
+    feedback
 }
 
 /// 无头冒烟：验证 libmpv 可创建、版本、软件渲染上下文可创建。
@@ -139,24 +290,13 @@ fn smoke() {
     );
 }
 
-/// 媒体尺寸探针：查 libmpv dwidth/dheight，UI 回灌 core 决定横竖套。
-fn media_size_probe(player: &Option<Rc<RefCell<Player>>>) -> tmpv_ui::MediaSizeProbe {
-    let player = player.clone();
-    Box::new(move || {
-        let player = player.as_ref()?;
-        let player = player.borrow();
-        let width = player.get_property_double("dwidth")?;
-        let height = player.get_property_double("dheight")?;
-        (width > 0.0 && height > 0.0).then(|| Size::new(width as f32, height as f32))
-    })
-}
-
-/// Windows：创建 D3D11 视频层并接矩形回调；失败如实提示并保留状态文字。
+/// Windows：创建视频层并接布局回调；失败如实提示。
 #[cfg(target_os = "windows")]
 fn attach_video_layer(
     view: TmpvView,
     window: &gpui::Window,
     player: &Option<Rc<RefCell<Player>>>,
+    assembly: &Rc<Assembly>,
 ) -> TmpvView {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Some(player) = player else {
@@ -179,7 +319,9 @@ fn attach_video_layer(
             return view;
         }
     };
-    // 最小尺寸守卫与视频层独立：守卫失败只影响最小尺寸，如实记日志。
+    assembly.hwnd.set(Some(hwnd));
+    assembly.scale.set(window.scale_factor());
+    // 最小尺寸守卫与视频层独立：守卫失败只影响最小尺寸，如实提示。
     let guard = match tmpv_platform::windows_min_size::MinSizeGuard::install(hwnd) {
         Ok(guard) => Some(Rc::new(guard)),
         Err(err) => {
@@ -187,7 +329,6 @@ fn attach_video_layer(
             None
         }
     };
-    let view = view.with_media_size_probe(media_size_probe(&Some(Rc::clone(player))));
     let view = match guard {
         Some(guard) => view.with_orientation_sink(Box::new(move |orientation| {
             guard.set_orientation(orientation);
@@ -197,13 +338,21 @@ fn attach_video_layer(
     match tmpv_platform::windows_video::VideoLayer::new(hwnd, &player.borrow()) {
         Ok(layer) => {
             let layer = Rc::new(layer);
-            let rect_layer = Rc::clone(&layer);
-            let mut view = view.with_video_rect_sink(Box::new(move |rect, scale| {
-                rect_layer.set_rect(rect, scale);
-            }));
+            let layout_layer = Rc::clone(&layer);
+            let status_layer = Rc::clone(&layer);
+            let scale_assembly = Rc::clone(assembly);
+            let mut view = view
+                .with_layout_sink(Box::new(move |layout, scale, background| {
+                    scale_assembly.scale.set(scale);
+                    layout_layer.set_layout(tmpv_platform::windows_video::VideoLayout {
+                        window: layout.window,
+                        video: layout.video,
+                        scale,
+                        background,
+                    });
+                }))
+                .with_video_status_probe(Box::new(move || status_layer.status()));
             view.video_layer_note = String::new();
-            // layer 随闭包存活到窗口关闭；view 持有回调即持有 layer。
-            let _ = layer;
             view
         }
         Err(err) => {
@@ -218,7 +367,8 @@ fn attach_video_layer(
 fn attach_video_layer(
     view: TmpvView,
     _window: &gpui::Window,
-    player: &Option<Rc<RefCell<Player>>>,
+    _player: &Option<Rc<RefCell<Player>>>,
+    _assembly: &Rc<Assembly>,
 ) -> TmpvView {
-    view.with_media_size_probe(media_size_probe(player))
+    view
 }

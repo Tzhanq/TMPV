@@ -9,9 +9,9 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 futures = "0.3"
-tmpv-core.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tmpv-core.workspace = true
 tmpv-player.workspace = true
 windows = { version = "0.62", features = [
     "Win32_Foundation",

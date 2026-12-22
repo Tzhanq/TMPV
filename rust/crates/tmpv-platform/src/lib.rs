@@ -1,16 +1,13 @@
-//! 平台差异隔离：统一能力接口 + 各平台实现。
-//! 某平台做不到时返回明确的“不支持”，界面如实提示，不假装成功。
+//! 平台差异隔离：能力自述 + 各平台实现。
+//! 做不到的明确标 No 且界面不出现入口；不留占位假接口。
 
 pub mod dialog;
-pub mod linux;
-pub mod macos;
+#[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]
 pub mod windows_min_size;
 #[cfg(target_os = "windows")]
 pub mod windows_video;
-
-use tmpv_core::Rect;
 
 /// 平台能力自述：原型阶段先把“能做什么、不能做什么”说清，
 /// 避免按一个平台的经验承诺另一个平台。
@@ -30,32 +27,49 @@ pub struct PlatformCapabilities {
 pub enum Support {
     /// 已实现并验证。
     Yes,
-    /// 代码结构已备，未在该平台验证。
+    /// 已实现，未在该平台实机验证。
     Unverified,
-    /// 系统限制或尚未实现。
+    /// 未实现或系统限制；界面不出现对应入口。
     No,
 }
 
-pub trait WindowBackend {
-    fn capabilities(&self) -> PlatformCapabilities;
-    fn set_window_rect(&self, rect: Rect) -> Result<(), String>;
-    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), String>;
-    fn set_always_on_top(&self, on_top: bool) -> Result<(), String>;
-}
-
-/// 当前平台的能力自述。
+/// 当前平台的能力自述（如实，不假装）。
 pub fn current_capabilities() -> PlatformCapabilities {
     #[cfg(target_os = "windows")]
     {
-        windows::WindowsBackend.capabilities()
+        PlatformCapabilities {
+            platform: "Windows",
+            video_backend: "libmpv D3D11 Render API + DirectComposition 下层（主题底色 + 视频）",
+            borderless: Support::Unverified,
+            fullscreen_edge_popups: Support::Unverified,
+            overall_transparency: Support::No,
+            always_on_top: Support::No,
+            verified: "CI 构建验证；实机画面用户已确认，布局事务待实机复验",
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        macos::MacosBackend.capabilities()
+        PlatformCapabilities {
+            platform: "macOS",
+            video_backend: "未实现（路线：OpenGL + CAOpenGLLayer 下层）",
+            borderless: Support::No,
+            fullscreen_edge_popups: Support::No,
+            overall_transparency: Support::No,
+            always_on_top: Support::No,
+            verified: "未验证：无 macOS 实机",
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        linux::LinuxBackend.capabilities()
+        PlatformCapabilities {
+            platform: "Linux",
+            video_backend: "未打通（GPUI wgpu 不暴露 GL 上下文/原生子表面）",
+            borderless: Support::No,
+            fullscreen_edge_popups: Support::No,
+            overall_transparency: Support::No,
+            always_on_top: Support::No,
+            verified: "仅编译与无头冒烟；无显示环境，未做窗口实测",
+        }
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {

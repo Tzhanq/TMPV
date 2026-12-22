@@ -1,65 +1,30 @@
-//! Windows 平台层代码结构（cfg(windows) 实现，本机 Linux 未验证）。
-//!
-//! 路线（Iris 已证明）：
-//! 1. 同一 HWND 两层 DirectComposition 目标：下层给视频，上层给
-//!    GPUI 透明界面；需把 gpui_renderer_d3d11 的 CreateTargetForHwnd
-//!    参数改到上层（一行 vendored patch，升级 GPUI 时同步复核）。
-//! 2. 视频：mpv 0.42 D3D11 Render API（MPV_RENDER_API_TYPE_D3D11），
-//!    独立渲染线程持有 D3D11 设备与 mpv render context，
-//!    d3d11va 在同一设备直通，不经 CPU、不经 GPUI 重绘。
-//! 3. 换交换链时保留旧画面，首帧真正绘制完成后一次提交
-//!    新画面+偏移+变换，避免露黑底（Iris 实测细节）。
-//! 4. 无边框/全屏边缘/整体透明按 TMPV 已确认规格，不借 Iris 交互定义。
+//! Windows 窗口控制：无边框进入/退出按 core 记录的矩形真移动窗口。
+//! 全屏由 GPUI 窗口接口切换（UI 统一入口），不在此重复实现。
+//! 置顶/整体透明未实现，能力自述标 No，界面无入口。
+
+#![cfg(target_os = "windows")]
+
+use std::ffi::c_void;
 
 use tmpv_core::Rect;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
-use crate::{PlatformCapabilities, Support, WindowBackend};
-
-pub struct WindowsBackend;
-
-impl WindowBackend for WindowsBackend {
-    fn capabilities(&self) -> PlatformCapabilities {
-        PlatformCapabilities {
-            platform: "Windows",
-            video_backend: "libmpv D3D11 Render API + DirectComposition 下层视频视觉（GPUI 透明界面在上层）",
-            borderless: Support::Unverified,
-            fullscreen_edge_popups: Support::Unverified,
-            overall_transparency: Support::Unverified,
-            always_on_top: Support::Unverified,
-            verified: "CI 构建验证中；实机画面待用户截图确认",
-        }
+/// 把窗口移到目标矩形（逻辑像素 × scale = 物理像素）。
+/// 无边框进入：目标 = 视频区矩形；退出：恢复记录矩形，视频不移动。
+pub fn set_window_rect(hwnd: isize, rect: Rect, scale: f32) -> Result<(), String> {
+    let hwnd = HWND(hwnd as *mut c_void);
+    // SAFETY: hwnd 为 GPUI 窗口句柄；NOZORDER/NOACTIVATE 不改层级与焦点。
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            (rect.x * scale).round() as i32,
+            (rect.y * scale).round() as i32,
+            (rect.size.width * scale).round() as i32,
+            (rect.size.height * scale).round() as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
     }
-
-    fn set_window_rect(&self, _rect: Rect) -> Result<(), String> {
-        #[cfg(windows)]
-        {
-            Err("Windows 窗口矩形控制待实机实现".into())
-        }
-        #[cfg(not(windows))]
-        {
-            Err("非 Windows 平台".into())
-        }
-    }
-
-    fn set_fullscreen(&self, _fullscreen: bool) -> Result<(), String> {
-        Err("Windows 全屏切换待实机实现".into())
-    }
-
-    fn set_always_on_top(&self, _on_top: bool) -> Result<(), String> {
-        Err("Windows 置顶待实机实现".into())
-    }
-}
-
-/// Windows 视频层组装顺序（实现时逐项对照，防抽搐）。
-#[cfg(windows)]
-pub mod video_layer {
-    /// 组装步骤标记：实现完成后逐项删除对应未实现返回。
-    pub const STEPS: &[&str] = &[
-        "patch gpui_renderer_d3d11: CreateTargetForHwnd(hwnd, true)",
-        "create lower DirectComposition target for video",
-        "create D3D11 device (multithread protection, not SINGLETHREADED)",
-        "mpv_render_context_create with MPV_RENDER_API_TYPE_D3D11",
-        "render thread owns device + render context; update callback only wakes",
-        "swapchain resize: keep old frame until new frame drawn, then commit once",
-    ];
+    .map_err(|e| format!("窗口矩形设置失败：{e}"))
 }

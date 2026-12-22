@@ -35,6 +35,8 @@ pub enum Action {
     PreviousItem,
     TogglePlayPause,
     SeekBy(f64),
+    /// 进度条点击跳转到绝对位置（秒）。
+    SeekTo(f64),
     /// 常规倍速（工具栏/面板/设置共用同一入口）。
     SetRegularSpeed(f64),
     /// 长按倍速开始/结束；结束恢复常规倍速，不必然是 1×。
@@ -57,11 +59,13 @@ pub enum Action {
         y: f32,
         width: f32,
         height: f32,
+        bottom_panel_height: f32,
     },
     /// 当前媒体尺寸已知（组装层探针回灌），决定横竖屏最小尺寸套。
     MediaSizeKnown(Size),
     ToggleTheme,
     /// libmpv 事件回灌（带加载代次，旧代次事件丢弃）。
+    /// 状态只从事件来，不乐观猜测（进度/播完靠猜是旧病根）。
     PlayerLoaded {
         generation: u64,
         kind: MediaKind,
@@ -71,6 +75,22 @@ pub enum Action {
     },
     PlayerFailed {
         generation: u64,
+        message: String,
+    },
+    /// 进度/时长属性变化回灌（秒）。
+    PlayerProgress {
+        generation: u64,
+        position: Option<f64>,
+        duration: Option<f64>,
+    },
+    /// 暂停属性变化回灌，与实际播放状态对齐。
+    PlayerPausedChanged {
+        generation: u64,
+        paused: bool,
+    },
+    /// 效果执行失败回灌（组装层把错误送回状态统一提示，不吞掉）。
+    EffectFailed {
+        message: String,
     },
 }
 
@@ -82,6 +102,7 @@ pub enum Effect {
     },
     SetPaused(bool),
     SeekBy(f64),
+    SeekTo(f64),
     SetSpeed(f64),
     SetVolume(f64),
     SetMuted(bool),
@@ -106,6 +127,11 @@ pub struct AppState {
     pub media_size: Option<Size>,
     pub borderless: Option<BorderlessRecord>,
     pub dark_theme: bool,
+    /// 当前播放位置/总时长（秒），事件回灌；未知为 None。
+    pub position: Option<f64>,
+    pub duration: Option<f64>,
+    /// 统一错误提示（播放失败/效果失败），界面显示，不静默。
+    pub error_message: Option<String>,
     /// 加载代次：每次打开新媒体递增，旧文件迟到事件按代次丢弃。
     pub load_generation: u64,
 }
@@ -127,6 +153,9 @@ impl Default for AppState {
             media_size: None,
             borderless: None,
             dark_theme: true,
+            position: None,
+            duration: None,
+            error_message: None,
             load_generation: 0,
         }
     }
@@ -154,6 +183,9 @@ impl AppState {
             self.load_generation += 1;
             self.current_kind = item.kind;
             self.media_size = None;
+            self.position = None;
+            self.duration = None;
+            self.error_message = None;
             self.status = PlaybackStatus::Opening;
             effects.push(Effect::LoadFile {
                 path: item.path.clone(),
@@ -205,6 +237,11 @@ impl AppState {
             Action::SeekBy(seconds) => {
                 if self.current_kind.shows_playback_controls() {
                     effects.push(Effect::SeekBy(seconds));
+                }
+            }
+            Action::SeekTo(seconds) => {
+                if self.current_kind.shows_playback_controls() {
+                    effects.push(Effect::SeekTo(seconds.max(0.0)));
                 }
             }
             Action::SetRegularSpeed(speed) => {
@@ -281,12 +318,14 @@ impl AppState {
                 y,
                 width,
                 height,
+                bottom_panel_height,
             } => {
                 if self.window_mode == WindowMode::Fullscreen {
                     self.fullscreen_panels = fullscreen_panels_next(
                         self.fullscreen_panels,
                         (x, y),
                         Size::new(width, height),
+                        bottom_panel_height,
                     );
                 }
             }
@@ -300,7 +339,10 @@ impl AppState {
             }
             Action::PlayerLoaded { generation, kind } => {
                 if generation == self.load_generation {
-                    self.current_kind = kind;
+                    // 事件泵不知类型时传 Unknown，不覆盖打开时判定的类型。
+                    if kind != MediaKind::Unknown {
+                        self.current_kind = kind;
+                    }
                     if self.status == PlaybackStatus::Opening {
                         self.status = PlaybackStatus::Playing;
                     }
@@ -309,12 +351,49 @@ impl AppState {
             Action::PlayerEnded { generation } => {
                 if generation == self.load_generation {
                     self.status = PlaybackStatus::Ended;
+                    if let Some(duration) = self.duration {
+                        self.position = Some(duration);
+                    }
                 }
             }
-            Action::PlayerFailed { generation } => {
+            Action::PlayerFailed {
+                generation,
+                message,
+            } => {
                 if generation == self.load_generation {
                     self.status = PlaybackStatus::Failed;
+                    self.error_message = Some(message);
                 }
+            }
+            Action::PlayerProgress {
+                generation,
+                position,
+                duration,
+            } => {
+                if generation == self.load_generation {
+                    if position.is_some() {
+                        self.position = position;
+                    }
+                    if duration.is_some() {
+                        self.duration = duration;
+                    }
+                }
+            }
+            Action::PlayerPausedChanged { generation, paused } => {
+                if generation == self.load_generation {
+                    match (paused, self.status) {
+                        (true, PlaybackStatus::Playing | PlaybackStatus::Opening) => {
+                            self.status = PlaybackStatus::Paused;
+                        }
+                        (false, PlaybackStatus::Paused) => {
+                            self.status = PlaybackStatus::Playing;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Action::EffectFailed { message } => {
+                self.error_message = Some(message);
             }
         }
         effects
@@ -346,6 +425,7 @@ mod tests {
         let generation = state.load_generation;
         state.reduce(Action::PlayerFailed {
             generation: generation - 1,
+            message: "旧代次".into(),
         });
         assert_eq!(state.status, PlaybackStatus::Opening);
         state.reduce(Action::PlayerLoaded {
@@ -432,6 +512,7 @@ mod tests {
             y: 1079.0,
             width: 1920.0,
             height: 1080.0,
+            bottom_panel_height: 76.0,
         });
         assert!(!state.fullscreen_panels.bottom);
         state.reduce(Action::ToggleFullscreen);
@@ -440,6 +521,7 @@ mod tests {
             y: 1079.0,
             width: 1920.0,
             height: 1080.0,
+            bottom_panel_height: 76.0,
         });
         assert!(state.fullscreen_panels.bottom);
         state.reduce(Action::FullscreenChanged(false));
@@ -455,6 +537,37 @@ mod tests {
         assert_eq!(state.orientation(), Orientation::Portrait);
         state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
         assert_eq!(state.orientation(), Orientation::Landscape);
+    }
+
+    #[test]
+    fn progress_and_failure_come_from_events() {
+        let mut state = AppState::default();
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        let generation = state.load_generation;
+        state.reduce(Action::PlayerProgress {
+            generation,
+            position: Some(12.0),
+            duration: Some(60.0),
+        });
+        assert_eq!(state.position, Some(12.0));
+        assert_eq!(state.duration, Some(60.0));
+        // 旧代次进度丢弃。
+        state.reduce(Action::PlayerProgress {
+            generation: generation - 1,
+            position: Some(99.0),
+            duration: None,
+        });
+        assert_eq!(state.position, Some(12.0));
+        assert_eq!(
+            state.reduce(Action::SeekTo(30.0)),
+            vec![Effect::SeekTo(30.0)]
+        );
+        state.reduce(Action::PlayerFailed {
+            generation,
+            message: "解码失败".into(),
+        });
+        assert_eq!(state.status, PlaybackStatus::Failed);
+        assert_eq!(state.error_message.as_deref(), Some("解码失败"));
     }
 
     #[test]

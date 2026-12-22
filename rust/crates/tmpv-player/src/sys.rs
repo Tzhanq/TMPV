@@ -30,6 +30,27 @@ pub struct mpv_event {
     pub data: *mut c_void,
 }
 
+/// mpv_event_property（client.h）：属性变化事件数据。
+#[repr(C)]
+pub struct mpv_event_property {
+    pub name: *const c_char,
+    pub format: c_int,
+    pub data: *mut c_void,
+}
+
+/// mpv_event_end_file（client.h）：reason 0=eof 2=stop 3=quit 4=error。
+#[repr(C)]
+pub struct mpv_event_end_file {
+    pub reason: c_int,
+    pub error: c_int,
+    pub playlist_entry_id: i64,
+    pub playlist_insert_id: i64,
+    pub playlist_insert_num_entries: c_int,
+}
+
+pub const MPV_END_FILE_REASON_EOF: c_int = 0;
+pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
+
 /// mpv_render_param：type + data 指针，数组以 type=0 结尾。
 #[repr(C)]
 pub struct mpv_render_param {
@@ -98,6 +119,14 @@ pub struct mpv_opengl_fbo {
 
 unsafe extern "C" {
     pub fn mpv_create() -> *mut mpv_handle;
+    pub fn mpv_create_client(ctx: *mut mpv_handle, name: *const c_char) -> *mut mpv_handle;
+    pub fn mpv_destroy(ctx: *mut mpv_handle);
+    pub fn mpv_observe_property(
+        ctx: *mut mpv_handle,
+        reply_userdata: u64,
+        name: *const c_char,
+        format: c_int,
+    ) -> c_int;
     pub fn mpv_initialize(ctx: *mut mpv_handle) -> c_int;
     pub fn mpv_terminate_destroy(ctx: *mut mpv_handle);
     pub fn mpv_set_option_string(

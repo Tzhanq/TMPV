@@ -1,25 +1,31 @@
 //! Windows 视频层：libmpv D3D11 Render API + DirectComposition。
 //!
 //! 路线（用户 2026-12-22 确认「视频放下面」）：同一 HWND 两层
-//! DirectComposition 目标——下层给本模块的原生视频，上层给 GPUI
-//! 透明界面。GPUI 0.3.0 的 D3D11 渲染器默认占下层，经 vendored
-//! patch 一行（`CreateTargetForHwnd(hwnd, true)`）改到上层，
-//! 见 `vendor/README.md`。本模块用 `CreateTargetForHwnd(hwnd, false)`
-//! 占下层，只覆盖视频区矩形；界面视频区透明露出下层画面，
-//! 顶栏/工具栏/播放列表不透明。全屏时工具栏/播放列表弹出来
-//! 盖在视频上，视频不缩不动。
+//! DirectComposition 目标——下层给本模块，上层给 GPUI 透明界面
+//! （vendored patch 一行，见 `vendor/README.md`）。
 //!
-//! 线程模型：独立渲染线程持有 D3D11 设备、交换链与 mpv 渲染上下文；
-//! mpv update callback 只唤醒线程；布局更新只保留最新矩形。
+//! 下层内部再分两层（结构上永不露空）：
+//! - 底色视觉：覆盖整个窗口，颜色读 core 主题单一数据源，
+//!   跟随黑白主题。视频没帧/加载中/布局未跟上时露的是主题底色，
+//!   永不透桌面、永不黑屏。
+//! - 视频视觉：只覆盖视频区矩形，盖在底色之上。
+//!
+//! 布局事务（黑屏/透明闪烁的根源修复）：布局、帧、呈现统一管理。
+//! core 算一份完整布局经 `set_layout` 送入；渲染线程按事务执行
+//! 准备表面 → 渲染帧 → 挂内容 → 提交偏移 → 呈现，Present 必须在
+//! SetContent/Commit 之后（之前呈现帧可能被系统丢弃）。渲染失败
+//! 不丢布局意图：保留旧画面 + 待办布局，新帧到达自动重试
+//! （图片/暂停无新帧时靠待办重试，不靠用户点列表重新加载）。
+//! 事务错误不杀线程：写进共享状态供界面统一提示，下一帧重试。
 
 #![cfg(target_os = "windows")]
 
 use std::ffi::c_void;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use tmpv_core::Rect;
+use tmpv_core::{Rect, Size};
 use tmpv_player::Player;
 use tmpv_player::render::RenderHandle;
 use windows::Win32::Foundation::{HMODULE, HWND};
@@ -28,7 +34,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -43,8 +49,18 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
+/// 一份完整布局（core 计算）：窗口尺寸、视频矩形、主题底色。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoLayout {
+    pub window: Size,
+    pub video: Rect,
+    pub scale: f32,
+    /// 主题底色 0xRRGGBB，读 core theme_colors，与界面同源。
+    pub background: u32,
+}
+
 enum Msg {
-    Rect(Rect, f32),
+    Layout(VideoLayout),
     Shutdown,
 }
 
@@ -80,10 +96,11 @@ unsafe extern "C" fn on_mpv_update(ctx: *mut c_void) {
     wake.wake();
 }
 
-/// Windows 视频层句柄：组装层持有，矩形变化时调用 `set_rect`。
+/// Windows 视频层句柄：组装层持有，布局变化时调用 `set_layout`。
 pub struct VideoLayer {
     tx: Sender<Msg>,
     wake: Arc<Wake>,
+    status: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -92,35 +109,47 @@ impl VideoLayer {
     pub fn new(hwnd: isize, player: &Player) -> Result<Self, String> {
         let (tx, rx) = channel::<Msg>();
         let wake = Arc::new(Wake::default());
-        // 渲染上下文在主线程创建（需要 &Player），随后移交渲染线程。
-        let device = create_device()?;
+        let status = Arc::new(Mutex::new(None));
+        let (device, context) = create_device()?;
         // SAFETY: device 是刚创建的 ID3D11Device，未用 SINGLETHREADED。
         let render = unsafe {
             RenderHandle::new_d3d11(player, device.as_raw())
                 .map_err(|e| format!("mpv D3D11 渲染上下文创建失败：{e}"))?
         };
-        // DirectComposition 目标/视觉同步创建：失败直接返回 Err，
-        // 组装层把原因写进界面状态文字，不静默黑屏。
+        // DirectComposition 同步创建：失败直接返回 Err，界面如实提示。
         let comp = create_composition(hwnd, &device)?;
         let thread_wake = Arc::clone(&wake);
+        let thread_status = Arc::clone(&status);
         let thread = std::thread::Builder::new()
             .name("tmpv-video".into())
             .spawn(move || {
-                if let Err(err) = run(device, render, comp, rx, &thread_wake) {
-                    log_line(&format!("Windows 视频层退出：{err}"));
-                }
+                run(
+                    device,
+                    context,
+                    render,
+                    comp,
+                    rx,
+                    &thread_wake,
+                    &thread_status,
+                );
             })
             .map_err(|e| format!("视频渲染线程创建失败：{e}"))?;
         Ok(Self {
             tx,
             wake,
+            status,
             thread: Some(thread),
         })
     }
 
-    pub fn set_rect(&self, rect: Rect, scale_factor: f32) {
-        let _ = self.tx.send(Msg::Rect(rect, scale_factor));
+    pub fn set_layout(&self, layout: VideoLayout) {
+        let _ = self.tx.send(Msg::Layout(layout));
         self.wake.wake();
+    }
+
+    /// 渲染线程最近错误（界面统一提示）；无错误为 None。
+    pub fn status(&self) -> Option<String> {
+        self.status.lock().expect("状态锁").clone()
     }
 }
 
@@ -134,7 +163,7 @@ impl Drop for VideoLayer {
     }
 }
 
-fn create_device() -> Result<ID3D11Device, String> {
+fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     let mut level = D3D_FEATURE_LEVEL::default();
@@ -153,7 +182,10 @@ fn create_device() -> Result<ID3D11Device, String> {
         )
     }
     .map_err(|e| format!("D3D11 设备创建失败：{e}"))?;
-    device.ok_or_else(|| "D3D11 设备创建返回空".to_string())
+    Ok((
+        device.ok_or_else(|| "D3D11 设备创建返回空".to_string())?,
+        context.ok_or_else(|| "D3D11 设备上下文创建返回空".to_string())?,
+    ))
 }
 
 struct Surface {
@@ -164,8 +196,10 @@ struct Surface {
 
 struct Composition {
     device: IDCompositionDevice,
-    visual: IDCompositionVisual,
-    // 目标必须与视觉同存活。
+    underlay: IDCompositionVisual,
+    video: IDCompositionVisual,
+    // 目标与根视觉必须与子视觉同存活。
+    _root: IDCompositionVisual,
     _target: IDCompositionTarget,
 }
 
@@ -178,25 +212,45 @@ fn create_composition(hwnd: isize, device: &ID3D11Device) -> Result<Composition,
     let dxgi_device: IDXGIDevice = device
         .cast()
         .map_err(|e| format!("IDXGIDevice 获取失败：{e}"))?;
-    // SAFETY: dxgi_device 有效；topmost=false 把视频视觉放下层，
+    // SAFETY: dxgi_device 有效；topmost=false 把本层放下层，
     // GPUI 透明界面经 vendored patch 在上层（见模块说明）。
     let comp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }
         .map_err(|e| format!("DirectComposition 设备创建失败：{e}"))?;
     let comp_target: IDCompositionTarget = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }
         .map_err(|e| format!("DirectComposition 目标创建失败：{e}"))?;
-    let comp_visual: IDCompositionVisual = unsafe { comp_device.CreateVisual() }
-        .map_err(|e| format!("DirectComposition 视觉创建失败：{e}"))?;
-    unsafe { comp_target.SetRoot(&comp_visual) }
-        .map_err(|e| format!("DirectComposition SetRoot 失败：{e}"))?;
+    let root: IDCompositionVisual = unsafe { comp_device.CreateVisual() }
+        .map_err(|e| format!("DirectComposition 根视觉创建失败：{e}"))?;
+    let underlay: IDCompositionVisual = unsafe { comp_device.CreateVisual() }
+        .map_err(|e| format!("DirectComposition 底色视觉创建失败：{e}"))?;
+    let video: IDCompositionVisual = unsafe { comp_device.CreateVisual() }
+        .map_err(|e| format!("DirectComposition 视频视觉创建失败：{e}"))?;
+    // SAFETY: 视觉均有效；先加底色再加视频，视频盖在底色之上。
+    unsafe {
+        root.AddVisual(&underlay, false, None::<&IDCompositionVisual>)
+            .map_err(|e| format!("底色视觉挂载失败：{e}"))?;
+        root.AddVisual(&video, true, &underlay)
+            .map_err(|e| format!("视频视觉挂载失败：{e}"))?;
+        comp_target
+            .SetRoot(&root)
+            .map_err(|e| format!("DirectComposition SetRoot 失败：{e}"))?;
+    }
     Ok(Composition {
         device: comp_device,
-        visual: comp_visual,
+        underlay,
+        video,
+        _root: root,
         _target: comp_target,
     })
 }
 
-/// 诊断日志：写到 exe 同目录 tmpv-video.log（失败静默，不影响播放）。
-fn log_line(message: &str) {
+/// 开发日志开关：TMPV_DEBUG_LOG=1 才写 tmpv-video.log，默认关。
+/// 正式错误走共享状态供界面统一提示，不靠日志文件。
+fn debug_log(message: &str) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let enabled = *ENABLED.get_or_init(|| std::env::var_os("TMPV_DEBUG_LOG").is_some());
+    if !enabled {
+        return;
+    }
     use std::io::Write;
     let dir = std::env::current_exe()
         .ok()
@@ -211,86 +265,89 @@ fn log_line(message: &str) {
     }
 }
 
+/// 渲染线程状态：已提交表面 + 待办布局。待办不丢，新帧重试。
+struct LayerState {
+    underlay: Option<Surface>,
+    underlay_bg: Option<u32>,
+    video: Option<Surface>,
+    /// 已提交的视频矩形（物理像素偏移）。
+    committed_video: Option<VideoLayout>,
+    /// 待办布局：事务未完成（无帧/失败）时保留，新帧到达重试。
+    pending: Option<VideoLayout>,
+}
+
 fn run(
     device: ID3D11Device,
+    context: ID3D11DeviceContext,
     render: RenderHandle,
     comp: Composition,
     rx: Receiver<Msg>,
     wake: &Arc<Wake>,
-) -> Result<(), String> {
-    let comp_device = comp.device;
-    let comp_visual = comp.visual;
-    let _comp_target = comp._target;
-
+    status: &Arc<Mutex<Option<String>>>,
+) {
     // SAFETY: wake 在本线程存活期间有效，退出前清除回调。
     unsafe { render.set_update_callback(Some(on_mpv_update), Arc::as_ptr(wake) as *mut c_void) };
 
-    let mut surface: Option<Surface> = None;
-    let mut presented_once = false;
-    let mut rect: Option<(Rect, f32)> = None;
-    let mut dirty_layout = false;
+    let mut state = LayerState {
+        underlay: None,
+        underlay_bg: None,
+        video: None,
+        committed_video: None,
+        pending: None,
+    };
 
     'outer: loop {
-        // 先处理全部待处理消息，只保留最新矩形。
+        // 合并全部待处理布局，只保留最新一份（布局意图不丢）。
         loop {
             match rx.try_recv() {
-                Ok(Msg::Rect(r, scale)) => {
-                    rect = Some((r, scale));
-                    dirty_layout = true;
-                }
+                Ok(Msg::Layout(layout)) => state.pending = Some(layout),
                 Ok(Msg::Shutdown) => break 'outer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'outer,
             }
         }
 
-        if dirty_layout {
-            dirty_layout = false;
-            if let Some((r, scale)) = rect {
-                apply_layout(
-                    &device,
-                    &render,
-                    &comp_device,
-                    &comp_visual,
-                    &mut surface,
-                    r,
-                    scale,
-                )?;
+        let mut presented = false;
+        // 先执行布局事务（含待办重试），再呈现新帧。
+        if let Some(layout) = state.pending {
+            match apply_layout(&device, &context, &render, &comp, &mut state, layout) {
+                Ok(done) => {
+                    set_status(status, None);
+                    if done {
+                        state.pending = None;
+                        presented = true;
+                    }
+                    // done=false：无帧可渲染，待办保留，底色层兜底，
+                    // 新帧到达（wake）自动重试。
+                }
+                Err(err) => {
+                    // 错误不杀线程：写状态供界面提示，待办保留重试。
+                    debug_log(&format!("布局事务失败，保留待办重试：{err}"));
+                    set_status(status, Some(err));
+                }
             }
         }
 
-        let mut presented = false;
-        if let Some(surface) = &surface
+        if state.pending.is_none()
+            && let Some(surface) = &state.video
             && render.has_new_frame()
         {
-            // SAFETY: 后缓冲纹理与 init device 同设备，格式
-            // B8G8R8A8_UNORM、RENDER_TARGET 输出，满足 render_d3d11.h。
-            let tex: ID3D11Texture2D = unsafe { surface.swap_chain.GetBuffer(0) }
-                .map_err(|e| format!("交换链后缓冲获取失败：{e}"))?;
-            unsafe { render.render_d3d11(tex.as_raw()) }
-                .map_err(|e| format!("mpv D3D11 渲染失败：{e}"))?;
-            // SAFETY: swap_chain 有效，sync interval 1 跟随垂直同步。
-            unsafe { surface.swap_chain.Present(1, DXGI_PRESENT(0)) }
-                .ok()
-                .map_err(|e| format!("交换链 Present 失败：{e}"))?;
-            render.report_swap();
-            presented = true;
-            if !presented_once {
-                presented_once = true;
-                log_line(&format!(
-                    "首帧已 Present：{}x{}",
-                    surface.width, surface.height
-                ));
+            match present_frame(&render, surface, 1) {
+                Ok(()) => {
+                    presented = true;
+                    set_status(status, None);
+                }
+                Err(err) => {
+                    debug_log(&format!("帧呈现失败，下一帧重试：{err}"));
+                    set_status(status, Some(err));
+                }
             }
         }
 
         if !presented && !wake.try_take() {
-            // 无新帧也无新消息时阻塞等待，update callback 或 set_rect 唤醒。
-            // 先再查一次消息，避免刚到的矩形被睡过去。
             match rx.try_recv() {
-                Ok(Msg::Rect(r, scale)) => {
-                    rect = Some((r, scale));
-                    dirty_layout = true;
+                Ok(Msg::Layout(layout)) => {
+                    state.pending = Some(layout);
                     continue;
                 }
                 Ok(Msg::Shutdown) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -298,93 +355,185 @@ fn run(
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
-            wake.wait();
+            // 待办未完成时不能睡死：无帧也周期重试（图片/暂停场景）。
+            if state.pending.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            } else {
+                wake.wait();
+            }
         }
     }
 
     // SAFETY: 清除回调后 Wake 才可释放；render 随后在本线程释放。
     unsafe { render.set_update_callback(None, std::ptr::null_mut()) };
     drop(render);
+}
+
+fn set_status(status: &Arc<Mutex<Option<String>>>, value: Option<String>) {
+    let mut guard = status.lock().expect("状态锁");
+    if *guard != value {
+        *guard = value;
+    }
+}
+
+fn physical(value: f32, scale: f32) -> u32 {
+    ((value * scale).round() as i64).max(1) as u32
+}
+
+/// 布局事务：底色层先就绪（永不露空），再视频表面。
+/// 返回 Ok(true) 事务完成；Ok(false) 无帧可渲染、待办保留重试。
+fn apply_layout(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    render: &RenderHandle,
+    comp: &Composition,
+    state: &mut LayerState,
+    layout: VideoLayout,
+) -> Result<bool, String> {
+    // 1. 底色层：覆盖整个窗口，颜色读主题。尺寸/颜色变才重画。
+    let win_w = physical(layout.window.width, layout.scale);
+    let win_h = physical(layout.window.height, layout.scale);
+    let underlay_stale = state
+        .underlay
+        .as_ref()
+        .is_none_or(|s| s.width != win_w || s.height != win_h)
+        || state.underlay_bg != Some(layout.background);
+    if underlay_stale {
+        let chain = create_swap_chain(device, win_w, win_h)?;
+        clear_chain(device, context, &chain, layout.background)?;
+        // SAFETY: 视觉有效；挂内容后与视频偏移同一次 Commit（见下）。
+        unsafe {
+            comp.underlay
+                .SetContent(&chain)
+                .map_err(|e| format!("底色视觉 SetContent 失败：{e}"))?;
+            comp.underlay
+                .SetOffsetX2(0.0)
+                .map_err(|e| format!("底色视觉偏移失败：{e}"))?;
+            comp.underlay
+                .SetOffsetY2(0.0)
+                .map_err(|e| format!("底色视觉偏移失败：{e}"))?;
+        }
+        present_chain(&chain, 0)?;
+        state.underlay = Some(Surface {
+            swap_chain: chain,
+            width: win_w,
+            height: win_h,
+        });
+        state.underlay_bg = Some(layout.background);
+    }
+
+    // 2. 视频表面：尺寸变才换链。顺序写死：
+    //    准备表面 → 渲染帧 → 挂内容 → 提交偏移 → 呈现。
+    let vid_w = physical(layout.video.size.width, layout.scale);
+    let vid_h = physical(layout.video.size.height, layout.scale);
+    let size_changed = state
+        .video
+        .as_ref()
+        .is_none_or(|s| s.width != vid_w || s.height != vid_h);
+    if size_changed {
+        let chain = create_swap_chain(device, vid_w, vid_h)?;
+        // 先渲染当前帧进新链；无帧（未加载/加载中）保留旧画面与
+        // 待办，底色层兜底，新帧到达重试，不丢布局意图。
+        if render_into(render, &chain).is_err() {
+            commit(comp)?;
+            return Ok(false);
+        }
+        // SAFETY: 视觉有效；挂内容 + 偏移同一次 Commit，之后才 Present。
+        unsafe {
+            comp.video
+                .SetContent(&chain)
+                .map_err(|e| format!("视频视觉 SetContent 失败：{e}"))?;
+            set_video_offset(comp, layout)?;
+        }
+        commit(comp)?;
+        present_chain(&chain, 0)?;
+        render.report_swap();
+        state.video = Some(Surface {
+            swap_chain: chain,
+            width: vid_w,
+            height: vid_h,
+        });
+    } else {
+        // 尺寸不变只移偏移（播放列表开关等），一次提交。
+        // SAFETY: 视觉有效。
+        unsafe { set_video_offset(comp, layout)? };
+        commit(comp)?;
+    }
+    state.committed_video = Some(layout);
+    Ok(true)
+}
+
+/// SAFETY: 调用方保证 comp.video 有效。
+unsafe fn set_video_offset(comp: &Composition, layout: VideoLayout) -> Result<(), String> {
+    // SAFETY: 见函数约定；偏移为物理像素。
+    unsafe {
+        comp.video
+            .SetOffsetX2(layout.video.x * layout.scale)
+            .map_err(|e| format!("视频视觉 SetOffsetX 失败：{e}"))?;
+        comp.video
+            .SetOffsetY2(layout.video.y * layout.scale)
+            .map_err(|e| format!("视频视觉 SetOffsetY 失败：{e}"))?;
+    }
     Ok(())
 }
 
-/// 布局应用（Iris 经验）：只保留最新矩形（调用方已合并）；
-/// 尺寸变化时先建新交换链、把当前帧渲染进新链并 Present，
-/// 成功后才一次提交新内容+偏移，旧画面在此之前一直保留，
-/// 反复拉扯不露黑底/透明。无帧可渲染时保留旧链等下一帧。
-fn apply_layout(
-    device: &ID3D11Device,
+fn commit(comp: &Composition) -> Result<(), String> {
+    // SAFETY: comp.device 有效。
+    unsafe { comp.device.Commit() }.map_err(|e| format!("DirectComposition Commit 失败：{e}"))
+}
+
+fn render_into(render: &RenderHandle, chain: &IDXGISwapChain1) -> Result<(), String> {
+    // SAFETY: 后缓冲与 init device 同设备，格式满足 render_d3d11.h。
+    let tex: ID3D11Texture2D =
+        unsafe { chain.GetBuffer(0) }.map_err(|e| format!("交换链后缓冲获取失败：{e}"))?;
+    // SAFETY: tex 满足 render_d3d11.h 全部要求。
+    unsafe { render.render_d3d11(tex.as_raw()) }.map_err(|e| format!("mpv D3D11 渲染失败：{e}"))
+}
+
+fn present_chain(chain: &IDXGISwapChain1, sync_interval: u32) -> Result<(), String> {
+    // SAFETY: chain 有效。
+    unsafe { chain.Present(sync_interval, DXGI_PRESENT(0)) }
+        .ok()
+        .map_err(|e| format!("交换链 Present 失败：{e}"))
+}
+
+fn present_frame(
     render: &RenderHandle,
-    comp_device: &IDCompositionDevice,
-    comp_visual: &IDCompositionVisual,
-    surface: &mut Option<Surface>,
-    rect: Rect,
-    scale: f32,
+    surface: &Surface,
+    sync_interval: u32,
 ) -> Result<(), String> {
-    let width = ((rect.size.width * scale).round() as i64).max(1) as u32;
-    let height = ((rect.size.height * scale).round() as i64).max(1) as u32;
-    match surface {
-        None => {
-            let swap_chain = create_swap_chain(device, width, height)?;
-            // SAFETY: visual/target/device 均有效。
-            unsafe {
-                comp_visual
-                    .SetContent(&swap_chain)
-                    .map_err(|e| format!("视觉 SetContent 失败：{e}"))?;
-            }
-            *surface = Some(Surface {
-                swap_chain,
-                width,
-                height,
-            });
-        }
-        Some(s) if s.width != width || s.height != height => {
-            let new_chain = create_swap_chain(device, width, height)?;
-            // SAFETY: 后缓冲与 init device 同设备，格式满足 render_d3d11.h。
-            let tex: ID3D11Texture2D = unsafe { new_chain.GetBuffer(0) }
-                .map_err(|e| format!("新交换链后缓冲获取失败：{e}"))?;
-            match unsafe { render.render_d3d11(tex.as_raw()) } {
-                Ok(()) => {
-                    // SAFETY: new_chain 有效；resize 首帧不等待垂直同步，
-                    // 跟手优先，正常帧仍 Present(1)。
-                    unsafe { new_chain.Present(0, DXGI_PRESENT(0)) }
-                        .ok()
-                        .map_err(|e| format!("新交换链 Present 失败：{e}"))?;
-                    render.report_swap();
-                    // SAFETY: visual 有效；新内容与下方偏移同一次 Commit。
-                    unsafe {
-                        comp_visual
-                            .SetContent(&new_chain)
-                            .map_err(|e| format!("视觉 SetContent 失败：{e}"))?;
-                    }
-                    *surface = Some(Surface {
-                        swap_chain: new_chain,
-                        width,
-                        height,
-                    });
-                }
-                Err(err) => {
-                    // 无帧可渲染（未加载媒体等）：保留旧链画面，
-                    // 只更新偏移，下一帧到达时主循环按旧尺寸呈现，
-                    // 后续布局消息再重试新尺寸。不露黑底。
-                    log_line(&format!("resize 首帧渲染未就绪，保留旧画面：{err}"));
-                }
-            }
-        }
-        _ => {}
-    }
-    // SAFETY: visual 有效；偏移为物理像素。
+    render_into(render, &surface.swap_chain)?;
+    present_chain(&surface.swap_chain, sync_interval)?;
+    render.report_swap();
+    Ok(())
+}
+
+/// 底色层清屏为主题底色（0xRRGGBB，不透明）。
+fn clear_chain(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    chain: &IDXGISwapChain1,
+    background: u32,
+) -> Result<(), String> {
+    // SAFETY: 后缓冲有效。
+    let tex: ID3D11Texture2D =
+        unsafe { chain.GetBuffer(0) }.map_err(|e| format!("底色后缓冲获取失败：{e}"))?;
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    // SAFETY: tex 为 RENDER_TARGET 输出纹理，desc 传 None 用默认。
     unsafe {
-        comp_visual
-            .SetOffsetX2(rect.x * scale)
-            .map_err(|e| format!("视觉 SetOffsetX 失败：{e}"))?;
-        comp_visual
-            .SetOffsetY2(rect.y * scale)
-            .map_err(|e| format!("视觉 SetOffsetY 失败：{e}"))?;
-        comp_device
-            .Commit()
-            .map_err(|e| format!("DirectComposition Commit 失败：{e}"))?;
+        device
+            .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+            .map_err(|e| format!("底色渲染目标创建失败：{e}"))?;
     }
+    let rtv = rtv.ok_or_else(|| "底色渲染目标创建返回空".to_string())?;
+    let color = [
+        ((background >> 16) & 0xff) as f32 / 255.0,
+        ((background >> 8) & 0xff) as f32 / 255.0,
+        (background & 0xff) as f32 / 255.0,
+        1.0,
+    ];
+    // SAFETY: rtv 有效，color 为 RGBA。
+    unsafe { context.ClearRenderTargetView(&rtv, &color) };
     Ok(())
 }
 
@@ -409,7 +558,7 @@ fn create_swap_chain(
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        // 视频不透明：忽略 alpha，避免 mpv 写出的 alpha=0 让画面被合成成透明。
+        // 不透明：忽略 alpha，避免 mpv 写出的 alpha=0 让画面被合成成透明。
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         Flags: 0,
     };

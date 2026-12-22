@@ -1,8 +1,12 @@
-//! GPUI 界面骨架：顶栏、视频区、右侧播放列表、底部工具栏。
+//! GPUI 界面：顶栏、视频区、右侧播放列表、底部工作区（进度条+工具栏）。
 //!
-//! 界面只读 [`AppState`]、只发 [`Action`]，不直接碰 libmpv；
-//! 效果经回调交给组装层分发给播放器/平台层。
-//! 主题：夜晚黑底 + 蓝色强调（已确认默认外观），白天为白灰。
+//! 界面只读 [`AppState`]、只发 [`Action`]，不直接碰 libmpv/平台；
+//! 布局只用 core `compute_layout` 一份，UI 渲染与视频层矩形共用；
+//! 主题颜色只读 core `theme_colors`，与视频层底色同源。
+//! 工具栏排不下换行，按钮不缩小、文字不截断、不丢按钮。
+
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -10,31 +14,32 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
-    Action, AppState, Effect, Orientation, PlaybackStatus, Rect, Size, TOOLBAR_HEIGHT,
-    TOP_BAR_HEIGHT, WindowMode, playlist_width_for_window, toolbar_scale_for_window,
-    video_rect_with_playlist,
+    Action, AppState, Effect, Layout, Orientation, PlaybackStatus, Rect, Size, TOOLBAR_GAP,
+    TOOLBAR_PADDING_X, TOOLBAR_ROW_HEIGHT, TOP_BAR_HEIGHT, ThemeColors, WindowMode, compute_layout,
+    theme_colors, toolbar_item_width,
 };
 
-/// 效果回调：组装层注入，负责把播放类效果给 player、窗口类给 platform。
-pub type EffectSink = Box<dyn FnMut(Vec<Effect>)>;
+/// 效果回调：组装层注入，执行效果并把失败回灌为 Action（不吞错误）。
+pub type EffectSink = Box<dyn FnMut(Vec<Effect>) -> Vec<Action>>;
 
-/// 视频区矩形回调：逻辑像素矩形 + 缩放因子，组装层转交平台视频层。
-pub type VideoRectSink = Box<dyn FnMut(Rect, f32)>;
-
-/// 媒体尺寸探针：组装层注入，查播放器当前媒体宽高（逻辑像素）。
-pub type MediaSizeProbe = Box<dyn FnMut() -> Option<Size>>;
+/// 布局回调：core 完整布局 + 缩放 + 主题底色，组装层转交平台视频层。
+pub type LayoutSink = Box<dyn FnMut(Layout, f32, u32)>;
 
 /// 方向回调：媒体横竖变化时通知组装层更新平台最小尺寸套。
 pub type OrientationSink = Box<dyn FnMut(Orientation)>;
 
+/// 视频层状态探针：渲染线程最近错误，界面统一提示。
+pub type VideoStatusProbe = Box<dyn FnMut() -> Option<String>>;
+
 pub struct TmpvView {
     state: AppState,
     sink: EffectSink,
-    on_video_rect: Option<VideoRectSink>,
-    last_video_rect: Option<(Rect, f32)>,
-    media_size_probe: Option<MediaSizeProbe>,
+    on_layout: Option<LayoutSink>,
+    last_layout: Option<(Layout, f32, u32)>,
     on_orientation: Option<OrientationSink>,
     last_orientation: Option<Orientation>,
+    events: Option<Receiver<Action>>,
+    video_status: Option<VideoStatusProbe>,
     /// 视频层状态说明（如实显示，不用假画面冒充已打通）。
     pub video_layer_note: String,
 }
@@ -44,22 +49,18 @@ impl TmpvView {
         Self {
             state,
             sink,
-            on_video_rect: None,
-            last_video_rect: None,
-            media_size_probe: None,
+            on_layout: None,
+            last_layout: None,
             on_orientation: None,
             last_orientation: None,
+            events: None,
+            video_status: None,
             video_layer_note,
         }
     }
 
-    pub fn with_video_rect_sink(mut self, sink: VideoRectSink) -> Self {
-        self.on_video_rect = Some(sink);
-        self
-    }
-
-    pub fn with_media_size_probe(mut self, probe: MediaSizeProbe) -> Self {
-        self.media_size_probe = Some(probe);
+    pub fn with_layout_sink(mut self, sink: LayoutSink) -> Self {
+        self.on_layout = Some(sink);
         self
     }
 
@@ -68,14 +69,59 @@ impl TmpvView {
         self
     }
 
-    /// 全屏开关统一入口：状态机与 GPUI 窗口同一步切换，不各写一份。
+    pub fn with_event_receiver(mut self, events: Receiver<Action>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    pub fn with_video_status_probe(mut self, probe: VideoStatusProbe) -> Self {
+        self.video_status = Some(probe);
+        self
+    }
+
+    /// 启动事件轮询：libmpv 事件（进度/播完/失败/尺寸）回灌 core，
+    /// 视频层错误同步到状态说明。状态只从事件来，不靠猜。
+    pub fn start_event_polling(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let alive = view.update(cx, |view, cx| {
+                    let mut changed = false;
+                    let actions: Vec<Action> = match &view.events {
+                        Some(events) => std::iter::from_fn(|| events.try_recv().ok()).collect(),
+                        None => Vec::new(),
+                    };
+                    for action in actions {
+                        view.dispatch(action, cx);
+                        changed = true;
+                    }
+                    if let Some(probe) = &mut view.video_status
+                        && let Some(error) = probe()
+                        && view.video_layer_note != error
+                    {
+                        view.video_layer_note = error;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 全屏开关统一入口：状态机与 GPUI 窗口同一步切换。
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch(Action::ToggleFullscreen, cx);
         window.toggle_fullscreen();
     }
 
-    /// 打开系统文件对话框（platform 模块），选中后统一分发 OpenPaths：
-    /// 多选进播放列表并播放第一个（core 既有逻辑）。
     fn open_files(&mut self, cx: &mut Context<Self>) {
         let receiver = tmpv_platform::dialog::prompt_media_files(cx);
         cx.spawn(async move |view, cx| {
@@ -90,65 +136,34 @@ impl TmpvView {
         .detach();
     }
 
+    /// 组装层回灌（初始效果失败等）走同一分发入口。
+    pub fn dispatch_feedback(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.dispatch(action, cx);
+    }
+
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
         let effects = self.state.reduce(action);
         if !effects.is_empty() {
-            (self.sink)(effects);
+            // 效果失败回灌状态统一提示，不静默吞掉。
+            for feedback in (self.sink)(effects) {
+                self.state.reduce(feedback);
+            }
         }
         cx.notify();
-    }
-}
-
-struct Palette {
-    bg: u32,
-    surface: u32,
-    text: u32,
-    muted: u32,
-    accent: u32,
-}
-
-fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            bg: 0x000000,
-            surface: 0x111418,
-            text: 0xffffff,
-            muted: 0x9aa4b2,
-            accent: 0x3b82f6,
-        }
-    } else {
-        Palette {
-            bg: 0xf5f5f7,
-            surface: 0xffffff,
-            text: 0x111418,
-            muted: 0x5b6472,
-            accent: 0x3b82f6,
-        }
     }
 }
 
 fn button(
     id: &'static str,
     label: String,
-    palette: &Palette,
+    palette: &ThemeColors,
     active: bool,
-) -> gpui::Stateful<gpui::Div> {
-    button_scaled(id, label, palette, active, 1.0)
-}
-
-/// 等比挤压按钮：小窗口字号/内边距同比例缩小，文字完整不截断。
-fn button_scaled(
-    id: &'static str,
-    label: String,
-    palette: &Palette,
-    active: bool,
-    scale: f32,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .px(px(10.0 * scale))
-        .py(px(6.0 * scale))
-        .text_size(px(14.0 * scale))
+        .px(px(10.0))
+        .py(px(6.0))
+        .text_size(px(14.0))
         .whitespace_nowrap()
         .rounded(px(6.0))
         .bg(rgb(if active {
@@ -160,6 +175,112 @@ fn button_scaled(
         .child(label)
 }
 
+fn format_time(seconds: Option<f64>) -> String {
+    let total = seconds.unwrap_or(0.0).max(0.0) as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// 工具栏按钮定义：标签先定，宽度估算与渲染共用同一份清单，
+/// core 据此算换行行数，布局一次算清。
+struct ToolbarItem {
+    id: &'static str,
+    label: String,
+    active: bool,
+}
+
+impl TmpvView {
+    fn toolbar_items(&self) -> Vec<ToolbarItem> {
+        let playing = self.state.status == PlaybackStatus::Playing;
+        let fullscreen = self.state.window_mode == WindowMode::Fullscreen;
+        let mut items = vec![
+            ToolbarItem {
+                id: "prev",
+                label: "上一项".into(),
+                active: false,
+            },
+            ToolbarItem {
+                id: "play",
+                label: if playing { "暂停" } else { "播放" }.into(),
+                active: playing,
+            },
+            ToolbarItem {
+                id: "next",
+                label: "下一项".into(),
+                active: false,
+            },
+        ];
+        if self.state.current_kind.shows_playback_controls() {
+            items.push(ToolbarItem {
+                id: "seek-back",
+                label: "-5s".into(),
+                active: false,
+            });
+            items.push(ToolbarItem {
+                id: "seek-fwd",
+                label: "+5s".into(),
+                active: false,
+            });
+            items.push(ToolbarItem {
+                id: "speed",
+                label: format!("{:.2}×", self.state.effective_speed()),
+                active: false,
+            });
+            items.push(ToolbarItem {
+                id: "volume-down",
+                label: "音量-".into(),
+                active: false,
+            });
+            items.push(ToolbarItem {
+                id: "volume-value",
+                label: format!("{:.0}", self.state.volume),
+                active: false,
+            });
+            items.push(ToolbarItem {
+                id: "volume-up",
+                label: "音量+".into(),
+                active: false,
+            });
+        }
+        items.push(ToolbarItem {
+            id: "fullscreen",
+            label: if fullscreen { "退出全屏" } else { "全屏" }.into(),
+            active: fullscreen,
+        });
+        items
+    }
+
+    fn on_toolbar_item(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "prev" => self.dispatch(Action::PreviousItem, cx),
+            "play" => self.dispatch(Action::TogglePlayPause, cx),
+            "next" => self.dispatch(Action::NextItem, cx),
+            "seek-back" => self.dispatch(Action::SeekBy(-5.0), cx),
+            "seek-fwd" => self.dispatch(Action::SeekBy(5.0), cx),
+            "speed" => {
+                // 常规倍速档位循环：0.50/1.00/1.50/2.00/3.00（已确认规格）。
+                let options = [0.5, 1.0, 1.5, 2.0, 3.0];
+                let current = self.state.regular_speed;
+                let next = options
+                    .iter()
+                    .copied()
+                    .find(|o| *o > current + f64::EPSILON)
+                    .unwrap_or(options[0]);
+                self.dispatch(Action::SetRegularSpeed(next), cx);
+            }
+            "volume-down" => {
+                let volume = self.state.volume - 10.0;
+                self.dispatch(Action::SetVolume(volume), cx);
+            }
+            "volume-up" => {
+                let volume = self.state.volume + 10.0;
+                self.dispatch(Action::SetVolume(volume), cx);
+            }
+            "fullscreen" => self.toggle_fullscreen(window, cx),
+            _ => {}
+        }
+    }
+}
+
 impl Render for TmpvView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 系统侧全屏状态与状态机对齐（Esc 由系统退出等情况）。
@@ -168,14 +289,6 @@ impl Render for TmpvView {
             self.state.reduce(Action::FullscreenChanged(fullscreen));
         }
         let fullscreen = self.state.window_mode == WindowMode::Fullscreen;
-        // 媒体尺寸探针：尺寸未知且有媒体时查一次，查到回灌 core。
-        if self.state.media_size.is_none()
-            && self.state.playlist.current().is_some()
-            && let Some(probe) = &mut self.media_size_probe
-            && let Some(size) = probe()
-        {
-            self.state.reduce(Action::MediaSizeKnown(size));
-        }
         let orientation = self.state.orientation();
         if self.last_orientation != Some(orientation) {
             self.last_orientation = Some(orientation);
@@ -183,39 +296,40 @@ impl Render for TmpvView {
                 sink(orientation);
             }
         }
-        // 视频区矩形走 core 统一几何与布局常量，不在 UI 写死数字。
-        // 全屏视频铺满全窗口；面板弹出盖在上面，视频不缩不动。
+
+        let palette = theme_colors(self.state.dark_theme);
+        let items = self.toolbar_items();
+        let item_widths: Vec<f32> = items
+            .iter()
+            .map(|item| toolbar_item_width(&item.label))
+            .collect();
+        let show_progress = self.state.current_kind.shows_playback_controls();
         let size = window.bounds().size;
-        let window_rect = Rect::new(0.0, 0.0, f32::from(size.width), f32::from(size.height));
-        // 播放列表宽随窗口等比缩放，UI 渲染与视频矩形共用同一值。
-        let playlist_width = playlist_width_for_window(window_rect.size.width);
-        let rect = if fullscreen {
-            window_rect
-        } else {
-            video_rect_with_playlist(
-                window_rect,
-                TOP_BAR_HEIGHT,
-                TOOLBAR_HEIGHT,
-                playlist_width,
-                self.state.playlist_open,
-            )
-        };
+        let window_size = Size::new(f32::from(size.width), f32::from(size.height));
+        // 一份完整布局：UI 渲染与视频层共用，不各算各的。
+        let layout = compute_layout(
+            window_size,
+            fullscreen,
+            self.state.playlist_open,
+            &item_widths,
+            show_progress,
+        );
         let scale = window.scale_factor();
-        if self.last_video_rect != Some((rect, scale)) {
-            self.last_video_rect = Some((rect, scale));
-            if let Some(sink) = &mut self.on_video_rect {
-                sink(rect, scale);
+        let layout_key = (layout, scale, palette.bg);
+        if self.last_layout != Some(layout_key) {
+            self.last_layout = Some(layout_key);
+            if let Some(sink) = &mut self.on_layout {
+                sink(layout, scale, palette.bg);
             }
         }
-        let palette = palette(self.state.dark_theme);
+
         let current_name = self
             .state
             .playlist
             .current()
             .map(|item| item.display_name())
             .unwrap_or_else(|| "未打开媒体（点击打开）".to_string());
-        let kind = self.state.current_kind;
-        let playing = self.state.status == PlaybackStatus::Playing;
+        let has_media = self.state.playlist.current().is_some();
 
         // 顶栏：单行，TMPV + 文件名 + 主题/播放列表开关。
         let top_bar = div()
@@ -267,13 +381,13 @@ impl Render for TmpvView {
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlaylist, cx))),
             );
 
-        // 视频区透明规则：只有已有媒体且视频层就绪时才透明露出下层画面；
-        // 空状态/视频层未就绪一律不透明黑底，任何时候不透出桌面。
-        let has_media = self.state.playlist.current().is_some();
-        let video_transparent = has_media && self.video_layer_note.is_empty();
+        // 视频区：有媒体时透明露出下层（底色层+视频），
+        // 空状态不透明主题底色 + 旧版空状态内容。
+        let video_rect = layout.video;
         let mut video_area = div()
             .id("video-area")
-            .flex_1()
+            .w(px(layout.video.size.width))
+            .h(px(layout.video.size.height))
             .flex()
             .flex_col()
             .items_center()
@@ -286,41 +400,74 @@ impl Render for TmpvView {
                         view.toggle_fullscreen(window, cx);
                     }
                 }),
-            );
-        if !video_transparent {
-            video_area = video_area.bg(rgb(0x000000));
-            if !has_media {
-                // 空状态照旧版：暂无播放内容 + 拖入提示 + 添加文件按钮。
-                video_area = video_area
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .text_color(rgb(0xffffff))
-                            .child("暂无播放内容".to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(0x9aa4b2))
-                            .child("将视频文件或文件夹拖入窗口，或点击下方按钮添加".to_string()),
-                    )
-                    .child(
-                        button("add-file", "添加文件".to_string(), &palette, false)
-                            .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |view, _: &gpui::MouseDownEvent, window, cx| {
+                    // 中键无边框：记录窗口与视频区矩形（屏幕坐标），
+                    // core 决定进入/退出，平台真移动窗口。
+                    let bounds = window.bounds();
+                    let origin = bounds.origin;
+                    let win = Rect::new(
+                        f32::from(origin.x),
+                        f32::from(origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
                     );
-            } else {
-                video_area = video_area.child(
+                    let video = Rect::new(
+                        win.x + video_rect.x,
+                        win.y + video_rect.y,
+                        video_rect.size.width,
+                        video_rect.size.height,
+                    );
+                    view.dispatch(Action::ToggleBorderless { window: win, video }, cx);
+                }),
+            );
+        if !has_media {
+            video_area = video_area
+                .bg(rgb(palette.bg))
+                .child(
                     div()
-                        .text_color(rgb(0x9aa4b2))
-                        .child(self.video_layer_note.clone()),
+                        .text_size(px(20.0))
+                        .text_color(rgb(palette.text))
+                        .child("暂无播放内容".to_string()),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(palette.muted))
+                        .child("将视频文件或文件夹拖入窗口，或点击下方按钮添加".to_string()),
+                )
+                .child(
+                    button("add-file", "添加文件".to_string(), &palette, false)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
                 );
-            }
+        } else if let Some(error) = &self.state.error_message {
+            video_area = video_area.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(palette.surface))
+                    .text_color(rgb(palette.text))
+                    .child(error.clone()),
+            );
+        } else if !self.video_layer_note.is_empty() {
+            video_area = video_area.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(palette.surface))
+                    .text_color(rgb(palette.muted))
+                    .child(self.video_layer_note.clone()),
+            );
         }
 
-        // 右侧播放列表：满高，当前项高亮。
+        // 右侧播放列表。
         let mut playlist = div()
             .flex()
             .flex_col()
-            .w(px(playlist_width))
+            .w(px(layout.playlist_width))
             .h_full()
             .bg(rgb(palette.surface))
             .p(px(8.0))
@@ -350,112 +497,99 @@ impl Render for TmpvView {
             );
         }
 
-        // 底部工具栏：只在视频区下方；静图隐藏进度/倍速（已确认照片范围）。
-        // 小窗口工具栏等比挤压：字号/间距/内边距同比例，按钮不丢、文字不截。
-        let tb_scale = toolbar_scale_for_window(window_rect.size.width);
-        let mut toolbar = div()
+        // 底部工作区：进度条行 + 工具栏（换行不缩小）。
+        let position = self.state.position;
+        let duration = self.state.duration;
+        let fraction = match (position, duration) {
+            (Some(pos), Some(dur)) if dur > 0.0 => (pos / dur).clamp(0.0, 1.0) as f32,
+            _ => 0.0,
+        };
+        let bottom_width = layout.bottom.size.width;
+        let progress = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0 * tb_scale))
-            .h(px(TOOLBAR_HEIGHT))
-            .px(px(12.0 * tb_scale))
+            .gap(px(8.0))
+            .h(px(tmpv_core::PROGRESS_HEIGHT))
+            .px(px(TOOLBAR_PADDING_X))
             .bg(rgb(palette.surface))
             .child(
-                button_scaled("prev", "上一项".to_string(), &palette, false, tb_scale).on_click(
-                    cx.listener(|view, _, _, cx| view.dispatch(Action::PreviousItem, cx)),
-                ),
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.muted))
+                    .child(format_time(position)),
             )
             .child(
-                button_scaled(
-                    "play",
-                    if playing { "暂停" } else { "播放" }.to_string(),
-                    &palette,
-                    playing,
-                    tb_scale,
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlayPause, cx))),
+                div()
+                    .id("progress-track")
+                    .flex_1()
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(rgb(palette.bg))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px((bottom_width - 120.0).max(0.0) * fraction))
+                            .rounded(px(3.0))
+                            .bg(rgb(palette.accent)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                            // 点击位置换算到进度比例（轨道在窗口中的位置
+                            // 由布局推导：底部工作区左 + 时间标签宽）。
+                            if let Some(dur) = view.state.duration.filter(|d| *d > 0.0) {
+                                let track_x = TOOLBAR_PADDING_X + 48.0; // 内边距+时间标签+间距
+                                let track_w = (bottom_width - 120.0).max(1.0);
+                                let _ = window;
+                                let x = f32::from(event.position.x);
+                                let frac = ((x - track_x) / track_w).clamp(0.0, 1.0);
+                                view.dispatch(Action::SeekTo(frac as f64 * dur), cx);
+                            }
+                        }),
+                    ),
             )
             .child(
-                button_scaled("next", "下一项".to_string(), &palette, false, tb_scale)
-                    .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::NextItem, cx))),
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.muted))
+                    .child(format_time(duration)),
             );
-        if kind.shows_playback_controls() {
-            toolbar = toolbar
-                .child(
-                    button_scaled("seek-back", "-5s".to_string(), &palette, false, tb_scale)
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(-5.0), cx)),
-                        ),
-                )
-                .child(
-                    button_scaled("seek-fwd", "+5s".to_string(), &palette, false, tb_scale)
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.dispatch(Action::SeekBy(5.0), cx)),
-                        ),
-                )
-                .child(
-                    button_scaled(
-                        "speed",
-                        format!("{:.2}×", self.state.effective_speed()),
-                        &palette,
-                        false,
-                        tb_scale,
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        // 常规倍速档位循环：0.50/1.00/1.50/2.00/3.00（已确认规格）。
-                        let options = [0.5, 1.0, 1.5, 2.0, 3.0];
-                        let current = view.state.regular_speed;
-                        let next = options
-                            .iter()
-                            .copied()
-                            .find(|o| *o > current + f64::EPSILON)
-                            .unwrap_or(options[0]);
-                        view.dispatch(Action::SetRegularSpeed(next), cx);
-                    })),
-                )
-                .child(
-                    button_scaled(
-                        "volume-down",
-                        "音量-".to_string(),
-                        &palette,
-                        false,
-                        tb_scale,
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let volume = view.state.volume - 10.0;
-                        view.dispatch(Action::SetVolume(volume), cx);
-                    })),
-                )
-                .child(
+
+        let mut toolbar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(TOOLBAR_GAP))
+            .min_h(px(TOOLBAR_ROW_HEIGHT))
+            .px(px(TOOLBAR_PADDING_X))
+            .py(px(4.0))
+            .bg(rgb(palette.surface));
+        for item in items {
+            let id = item.id;
+            if id == "volume-value" {
+                toolbar = toolbar.child(
                     div()
                         .text_color(rgb(palette.muted))
-                        .text_size(px(14.0 * tb_scale))
-                        .child(format!("{:.0}", self.state.volume)),
-                )
-                .child(
-                    button_scaled("volume-up", "音量+".to_string(), &palette, false, tb_scale)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            let volume = view.state.volume + 10.0;
-                            view.dispatch(Action::SetVolume(volume), cx);
-                        })),
+                        .text_size(px(14.0))
+                        .child(item.label),
                 );
+            } else {
+                toolbar = toolbar.child(button(id, item.label, &palette, item.active).on_click(
+                    cx.listener(move |view, _, window, cx| view.on_toolbar_item(id, window, cx)),
+                ));
+            }
         }
-        toolbar = toolbar.child(
-            button_scaled(
-                "fullscreen",
-                if fullscreen { "退出全屏" } else { "全屏" }.to_string(),
-                &palette,
-                fullscreen,
-                tb_scale,
-            )
-            .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx))),
-        );
 
-        // 根节点绝不能有不透明底色：它会整窗盖住下层视频
-        // （黑主题黑屏、白主题白屏的根因）。不透明由各区域自己负责：
-        // 顶栏/工具栏/播放列表自带底色，视频区无媒体时黑底、
-        // 有媒体且视频层就绪时透明露出下层画面，与主题无关。
+        let bottom = div()
+            .flex()
+            .flex_col()
+            .w(px(layout.bottom.size.width))
+            .when(show_progress, |el| el.child(progress))
+            .child(toolbar);
+
+        // 根节点无底色：下层底色层负责永不露空，根底色会盖住视频。
         let root = div()
             .id("root")
             .relative()
@@ -469,7 +603,7 @@ impl Render for TmpvView {
                 }
             }))
             .on_mouse_move(
-                cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
+                cx.listener(move |view, event: &gpui::MouseMoveEvent, window, cx| {
                     if view.state.window_mode == WindowMode::Fullscreen {
                         let size = window.bounds().size;
                         view.dispatch(
@@ -478,6 +612,7 @@ impl Render for TmpvView {
                                 y: f32::from(event.position.y),
                                 width: f32::from(size.width),
                                 height: f32::from(size.height),
+                                bottom_panel_height: layout.bottom.size.height,
                             },
                             cx,
                         );
@@ -491,20 +626,12 @@ impl Render for TmpvView {
                     view.toggle_fullscreen(window, cx);
                 }
             }));
+
         if fullscreen {
-            // 真全屏：只显示视频铺满；底部工作区/播放列表按 core
-            // 边缘状态绝对定位盖在视频上，视频矩形不变。
             let panels = self.state.fullscreen_panels;
             root.child(video_area)
                 .when(panels.bottom, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .child(toolbar),
-                    )
+                    el.child(div().absolute().bottom(px(0.0)).left(px(0.0)).child(bottom))
                 })
                 .when(panels.right, |el| {
                     el.child(
@@ -517,17 +644,14 @@ impl Render for TmpvView {
                     )
                 })
         } else {
+            // 左列：视频 + 底部工作区（只在视频下方）；右列播放列表满高。
+            let left = div().flex().flex_col().child(video_area).child(bottom);
             let middle = if self.state.playlist_open {
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .child(video_area)
-                    .child(playlist)
+                div().flex().flex_row().flex_1().child(left).child(playlist)
             } else {
-                div().flex().flex_row().flex_1().child(video_area)
+                div().flex().flex_row().flex_1().child(left)
             };
-            root.child(top_bar).child(middle).child(toolbar)
+            root.child(top_bar).child(middle)
         }
     }
 }

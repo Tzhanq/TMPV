@@ -107,29 +107,151 @@ pub fn playlist_width_for_window(window_width: f32) -> f32 {
         .min(window_width * PLAYLIST_MAX_FRACTION)
 }
 
-/// 工具栏等比挤压因子：窗口越小按钮字号/内边距等比缩小，
-/// 文字完整显示不截断、不丢按钮。
-pub fn toolbar_scale_for_window(window_width: f32) -> f32 {
-    (window_width / 900.0).clamp(0.5, 1.0)
+/// 工具栏单行高（按钮正常大小，排不下换行，不等比缩小）。
+pub const TOOLBAR_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
+/// 进度条行高（时间 + 进度轨道）。
+pub const PROGRESS_HEIGHT: f32 = 28.0;
+/// 工具栏按钮间距与左右内边距（布局计算与 UI 渲染共用）。
+pub const TOOLBAR_GAP: f32 = 8.0;
+pub const TOOLBAR_PADDING_X: f32 = 12.0;
+
+/// 工具栏按钮估算宽：内边距 + 文字宽（CJK 全角、ASCII 半角）。
+/// 估算只用于算行数，宁可多算一行也不挤压按钮。
+pub fn toolbar_item_width(label: &str) -> f32 {
+    let text: f32 = label
+        .chars()
+        .map(|c| if (c as u32) >= 0x1100 { 14.0 } else { 8.0 })
+        .sum();
+    text + 20.0
 }
 
-/// 已确认规格：播放列表在右侧占满高；开关播放列表时视频不移动、
-/// 不变比例——因此视频区锚定左上角，列表只占右侧剩余宽度，
-/// 窗口总宽随列表开关增减，视频区本身保持不变。
-pub fn video_rect_with_playlist(
-    window: Rect,
-    top_bar_height: f32,
-    bottom_bar_height: f32,
-    playlist_width: f32,
+/// 工具栏换行行数：按按钮宽贪心排布，排不下换下一行。
+/// 按钮保持正常大小、文字完整、不丢按钮（已确认规格）。
+pub fn toolbar_rows(item_widths: &[f32], available_width: f32) -> usize {
+    let usable = (available_width - TOOLBAR_PADDING_X * 2.0).max(1.0);
+    let mut rows = 1usize;
+    let mut used = 0.0f32;
+    for &width in item_widths {
+        let needed = if used == 0.0 {
+            width
+        } else {
+            used + TOOLBAR_GAP + width
+        };
+        if needed > usable && used > 0.0 {
+            rows += 1;
+            used = width;
+        } else {
+            used = needed;
+        }
+    }
+    rows
+}
+
+/// 底部工作区总高 = 进度条行 + 工具栏行数 × 单行高。
+pub fn bottom_workspace_height(toolbar_row_count: usize, show_progress: bool) -> f32 {
+    let progress = if show_progress { PROGRESS_HEIGHT } else { 0.0 };
+    progress + TOOLBAR_ROW_HEIGHT * toolbar_row_count.max(1) as f32
+}
+
+/// 一份完整布局：core 只算一次，UI 渲染与视频层矩形共用同一份，
+/// 不各算各的（布局/帧/呈现不一致是黑屏与透明闪烁的根）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub window: Size,
+    pub top_bar: Option<Rect>,
+    pub video: Rect,
+    pub playlist: Option<Rect>,
+    /// 底部工作区（进度条 + 工具栏）矩形；全屏时为边缘弹出面板。
+    pub bottom: Rect,
+    pub playlist_width: f32,
+    pub toolbar_rows: usize,
+}
+
+pub fn compute_layout(
+    window: Size,
+    fullscreen: bool,
     playlist_open: bool,
-) -> Rect {
+    toolbar_item_widths: &[f32],
+    show_progress: bool,
+) -> Layout {
+    let playlist_width = playlist_width_for_window(window.width);
+    if fullscreen {
+        // 全屏视频铺满；底部/右侧面板盖在视频上，视频不缩不动。
+        // 工具栏可用宽 = 全屏宽。
+        let rows = toolbar_rows(toolbar_item_widths, window.width);
+        let bottom_h = bottom_workspace_height(rows, show_progress);
+        return Layout {
+            window,
+            top_bar: None,
+            video: Rect::new(0.0, 0.0, window.width, window.height),
+            playlist: Some(Rect::new(
+                window.width - playlist_width,
+                0.0,
+                playlist_width,
+                window.height,
+            )),
+            bottom: Rect::new(0.0, window.height - bottom_h, window.width, bottom_h),
+            playlist_width,
+            toolbar_rows: rows,
+        };
+    }
     let list_w = if playlist_open { playlist_width } else { 0.0 };
-    Rect::new(
-        window.x,
-        window.y + top_bar_height,
-        (window.size.width - list_w).max(0.0),
-        (window.size.height - top_bar_height - bottom_bar_height).max(0.0),
-    )
+    let video_w = (window.width - list_w).max(0.0);
+    // 工具栏只在视频区下方，可用宽 = 视频区宽。
+    let rows = toolbar_rows(toolbar_item_widths, video_w);
+    let bottom_h = bottom_workspace_height(rows, show_progress);
+    Layout {
+        window,
+        top_bar: Some(Rect::new(0.0, 0.0, window.width, TOP_BAR_HEIGHT)),
+        video: Rect::new(
+            0.0,
+            TOP_BAR_HEIGHT,
+            video_w,
+            (window.height - TOP_BAR_HEIGHT - bottom_h).max(0.0),
+        ),
+        playlist: playlist_open.then(|| {
+            Rect::new(
+                video_w,
+                TOP_BAR_HEIGHT,
+                playlist_width,
+                (window.height - TOP_BAR_HEIGHT).max(0.0),
+            )
+        }),
+        bottom: Rect::new(0.0, window.height - bottom_h, video_w, bottom_h),
+        playlist_width,
+        toolbar_rows: rows,
+    }
+}
+
+/// 主题颜色单一数据源：UI 各区域与视频层下层底色共用同一份，
+/// 切换主题一起变，不在各处写死颜色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeColors {
+    pub bg: u32,
+    pub surface: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+}
+
+pub fn theme_colors(dark: bool) -> ThemeColors {
+    if dark {
+        ThemeColors {
+            bg: 0x000000,
+            surface: 0x111418,
+            text: 0xffffff,
+            muted: 0x9aa4b2,
+            accent: 0x3b82f6,
+        }
+    } else {
+        ThemeColors {
+            bg: 0xf5f5f7,
+            surface: 0xffffff,
+            text: 0x111418,
+            muted: 0x5b6472,
+            accent: 0x3b82f6,
+        }
+    }
 }
 
 /// 全屏边缘显隐（已确认规格）：鼠标到最下边弹底部工作区、到最右边
@@ -147,23 +269,14 @@ pub fn fullscreen_panels_next(
     current: FullscreenPanels,
     pointer: (f32, f32),
     window: Size,
+    bottom_panel_height: f32,
 ) -> FullscreenPanels {
     let (x, y) = pointer;
     let bottom = y >= window.height - FULLSCREEN_EDGE_TRIGGER
-        || (current.bottom && y >= window.height - TOOLBAR_HEIGHT);
+        || (current.bottom && y >= window.height - bottom_panel_height);
     let right = x >= window.width - FULLSCREEN_EDGE_TRIGGER
         || (current.right && x >= window.width - playlist_width_for_window(window.width));
     FullscreenPanels { bottom, right }
-}
-
-/// 窗口总宽在播放列表开关时的增减量：开则加列表宽，关则减。
-/// 视频区宽度不变，变的只是窗口。
-pub fn window_width_for_playlist(video_width: f32, playlist_width: f32, open: bool) -> f32 {
-    if open {
-        video_width + playlist_width
-    } else {
-        video_width
-    }
 }
 
 /// 中键无边框的记录：进入时记下视频窗口尺寸与屏幕位置，
@@ -255,39 +368,22 @@ mod tests {
     }
 
     #[test]
-    fn playlist_toggle_keeps_video_rect() {
-        // 窗口随列表开关增减宽度，视频区矩形保持不变。
-        let closed =
-            video_rect_with_playlist(Rect::new(0.0, 0.0, 960.0, 640.0), 40.0, 80.0, 280.0, false);
-        let open = video_rect_with_playlist(
-            Rect::new(
-                0.0,
-                0.0,
-                window_width_for_playlist(960.0, 280.0, true),
-                640.0,
-            ),
-            40.0,
-            80.0,
-            280.0,
-            true,
-        );
-        assert_eq!(closed, open);
-    }
-
-    #[test]
     fn fullscreen_panels_edge_trigger_and_keep() {
         let win = Size::new(1920.0, 1080.0);
         let none = FullscreenPanels::default();
-        assert_eq!(fullscreen_panels_next(none, (960.0, 540.0), win), none);
-        let bottom = fullscreen_panels_next(none, (960.0, 1079.0), win);
+        assert_eq!(
+            fullscreen_panels_next(none, (960.0, 540.0), win, 76.0),
+            none
+        );
+        let bottom = fullscreen_panels_next(none, (960.0, 1079.0), win, 76.0);
         assert!(bottom.bottom && !bottom.right);
         // 已弹出时鼠标移到面板内保持，移出面板消失。
-        assert!(fullscreen_panels_next(bottom, (960.0, 1050.0), win).bottom);
-        assert!(!fullscreen_panels_next(bottom, (960.0, 900.0), win).bottom);
-        let right = fullscreen_panels_next(none, (1919.0, 540.0), win);
+        assert!(fullscreen_panels_next(bottom, (960.0, 1050.0), win, 76.0).bottom);
+        assert!(!fullscreen_panels_next(bottom, (960.0, 900.0), win, 76.0).bottom);
+        let right = fullscreen_panels_next(none, (1919.0, 540.0), win, 76.0);
         assert!(right.right && !right.bottom);
-        assert!(fullscreen_panels_next(right, (1800.0, 540.0), win).right);
-        assert!(!fullscreen_panels_next(right, (1000.0, 540.0), win).right);
+        assert!(fullscreen_panels_next(right, (1800.0, 540.0), win, 76.0).right);
+        assert!(!fullscreen_panels_next(right, (1000.0, 540.0), win, 76.0).right);
     }
 
     #[test]
@@ -302,10 +398,38 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_scale_squeezes_proportionally() {
-        assert_eq!(toolbar_scale_for_window(1240.0), 1.0);
-        assert_eq!(toolbar_scale_for_window(450.0), 0.5);
-        assert!(toolbar_scale_for_window(480.0) < 0.6);
+    fn toolbar_wraps_instead_of_shrinking() {
+        let items = [62.0, 48.0, 62.0, 44.0, 44.0, 62.0, 62.0, 36.0, 62.0, 48.0];
+        assert_eq!(toolbar_rows(&items, 960.0), 1);
+        // 小窗口排不下换行，按钮不缩小。
+        assert!(toolbar_rows(&items, 340.0) >= 2);
+        assert_eq!(toolbar_rows(&[], 340.0), 1);
+        assert!(toolbar_item_width("上一项") > toolbar_item_width("-5s"));
+    }
+
+    #[test]
+    fn layout_single_source_video_and_panels() {
+        let items = [62.0, 48.0, 62.0];
+        let layout = compute_layout(Size::new(1240.0, 720.0), false, true, &items, true);
+        assert_eq!(layout.video.x, 0.0);
+        assert_eq!(layout.video.y, TOP_BAR_HEIGHT);
+        assert_eq!(layout.bottom.size.width, layout.video.size.width);
+        assert_eq!(
+            layout.video.size.height + TOP_BAR_HEIGHT + layout.bottom.size.height,
+            720.0
+        );
+        let fs = compute_layout(Size::new(1920.0, 1080.0), true, false, &items, true);
+        assert_eq!(fs.video, Rect::new(0.0, 0.0, 1920.0, 1080.0));
+        assert!(fs.top_bar.is_none());
+        assert_eq!(
+            fs.bottom.size.height,
+            bottom_workspace_height(fs.toolbar_rows, true)
+        );
+    }
+
+    #[test]
+    fn theme_colors_follow_theme() {
+        assert_ne!(theme_colors(true).bg, theme_colors(false).bg);
     }
 
     #[test]

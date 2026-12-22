@@ -43,11 +43,19 @@ fn check(code: i32) -> Result<(), MpvError> {
     Err(MpvError { code, message })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
     FileLoaded,
     PlaybackRestart,
-    EndFile,
+    /// 播放结束：error 为 Some 时是失败，消息来自 libmpv。
+    EndFile {
+        error: Option<String>,
+    },
+    /// 属性变化（已观察属性）：数值统一 f64，pause 为 0/1。
+    PropertyChanged {
+        name: String,
+        value: Option<f64>,
+    },
     Shutdown,
     Other(i32),
 }
@@ -183,20 +191,24 @@ impl Player {
 
     /// 等待一个事件（超时秒）。事件泵线程专用。
     pub fn wait_event(&self, timeout_seconds: f64) -> PlayerEvent {
-        // SAFETY: 返回的事件指针归 mpv 所有，下次 wait 前有效；只读 id。
-        let event = unsafe { sys::mpv_wait_event(self.handle.as_ptr(), timeout_seconds) };
-        if event.is_null() {
-            return PlayerEvent::Other(0);
+        wait_event_on(self.handle.as_ptr(), timeout_seconds)
+    }
+
+    /// 创建事件泵客户端：独立事件队列，观察进度/时长/暂停/媒体尺寸。
+    /// 状态只从事件回灌 core，不乐观猜测。
+    pub fn event_pump(&self) -> Result<EventPump, MpvError> {
+        let name = CString::new("tmpv-events").expect("常量字符串");
+        // SAFETY: handle 有效；返回新 client 句柄或空。
+        let raw = unsafe { sys::mpv_create_client(self.handle.as_ptr(), name.as_ptr()) };
+        let handle = NonNull::new(raw).ok_or(MpvError {
+            code: -1,
+            message: "mpv_create_client 返回空指针".into(),
+        })?;
+        let pump = EventPump { handle };
+        for property in ["time-pos", "duration", "pause", "dwidth", "dheight"] {
+            pump.observe(property)?;
         }
-        // SAFETY: event 非空且指向 mpv_event。
-        let id = unsafe { (*event).event_id };
-        match id {
-            sys::MPV_EVENT_FILE_LOADED => PlayerEvent::FileLoaded,
-            sys::MPV_EVENT_PLAYBACK_RESTART => PlayerEvent::PlaybackRestart,
-            sys::MPV_EVENT_END_FILE => PlayerEvent::EndFile,
-            sys::MPV_EVENT_SHUTDOWN => PlayerEvent::Shutdown,
-            other => PlayerEvent::Other(other),
-        }
+        Ok(pump)
     }
 
     pub fn wakeup(&self) {
@@ -211,6 +223,9 @@ impl Player {
             Effect::SetPaused(paused) => self.set_property_flag("pause", *paused)?,
             Effect::SeekBy(seconds) => {
                 self.command(&["seek", &seconds.to_string(), "relative"])?;
+            }
+            Effect::SeekTo(seconds) => {
+                self.command(&["seek", &seconds.to_string(), "absolute"])?;
             }
             Effect::SetSpeed(speed) => self.set_property_double("speed", *speed)?,
             Effect::SetVolume(volume) => self.set_property_double("volume", *volume)?,
@@ -276,5 +291,142 @@ impl Drop for Player {
             // SAFETY: handle 由 mpv_create 产生且未被 destroy。
             unsafe { sys::mpv_terminate_destroy(self.handle.as_ptr()) }
         }
+    }
+}
+
+/// 事件泵客户端句柄：只在事件泵线程 wait_event，Drop 时 mpv_destroy。
+pub struct EventPump {
+    handle: NonNull<sys::mpv_handle>,
+}
+
+// SAFETY: 同 Player，移动所有权安全；不共享裸指针。
+unsafe impl Send for EventPump {}
+
+impl EventPump {
+    fn observe(&self, name: &str) -> Result<(), MpvError> {
+        let name = CString::new(name).expect("属性名不含 NUL");
+        // SAFETY: handle 有效；format DOUBLE，pause/dwidth 等均可转 double。
+        check(unsafe {
+            sys::mpv_observe_property(
+                self.handle.as_ptr(),
+                0,
+                name.as_ptr(),
+                sys::MPV_FORMAT_DOUBLE,
+            )
+        })
+    }
+
+    pub fn wait_event(&self, timeout_seconds: f64) -> PlayerEvent {
+        wait_event_on(self.handle.as_ptr(), timeout_seconds)
+    }
+}
+
+impl Drop for EventPump {
+    fn drop(&mut self) {
+        // SAFETY: client 句柄由 mpv_create_client 产生，destroy 只释放本 client。
+        unsafe { sys::mpv_destroy(self.handle.as_ptr()) }
+    }
+}
+
+fn wait_event_on(handle: *mut sys::mpv_handle, timeout_seconds: f64) -> PlayerEvent {
+    // SAFETY: 返回的事件指针归 mpv 所有，下次 wait 前有效；只读不保存。
+    let event = unsafe { sys::mpv_wait_event(handle, timeout_seconds) };
+    if event.is_null() {
+        return PlayerEvent::Other(0);
+    }
+    // SAFETY: event 非空且指向 mpv_event。
+    let (id, data) = unsafe { ((*event).event_id, (*event).data) };
+    match id {
+        sys::MPV_EVENT_FILE_LOADED => PlayerEvent::FileLoaded,
+        sys::MPV_EVENT_PLAYBACK_RESTART => PlayerEvent::PlaybackRestart,
+        sys::MPV_EVENT_END_FILE => {
+            let error = if data.is_null() {
+                None
+            } else {
+                // SAFETY: END_FILE 事件 data 指向 mpv_event_end_file。
+                let end = unsafe { &*(data as *const sys::mpv_event_end_file) };
+                if end.reason == sys::MPV_END_FILE_REASON_ERROR {
+                    Some(
+                        check(end.error)
+                            .err()
+                            .map_or_else(|| "播放失败".to_string(), |e| e.message),
+                    )
+                } else {
+                    None
+                }
+            };
+            PlayerEvent::EndFile { error }
+        }
+        sys::MPV_EVENT_PROPERTY_CHANGE => {
+            if data.is_null() {
+                return PlayerEvent::Other(id);
+            }
+            // SAFETY: PROPERTY_CHANGE 事件 data 指向 mpv_event_property；
+            // format 为观察时请求的 DOUBLE，data 指向 double 或为空。
+            let property = unsafe { &*(data as *const sys::mpv_event_property) };
+            let name = if property.name.is_null() {
+                String::new()
+            } else {
+                // SAFETY: name 为 mpv 静态字符串。
+                unsafe { CStr::from_ptr(property.name) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let value = if property.data.is_null() {
+                None
+            } else {
+                // SAFETY: format DOUBLE 时 data 指向 double。
+                Some(unsafe { *(property.data as *const f64) })
+            };
+            PlayerEvent::PropertyChanged { name, value }
+        }
+        sys::MPV_EVENT_SHUTDOWN => PlayerEvent::Shutdown,
+        other => PlayerEvent::Other(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_pump_delivers_loaded_and_properties() {
+        let player = Player::new().expect("libmpv 创建");
+        let _render = render::RenderHandle::new_software(&player).expect("软件渲染上下文");
+        let pump = player.event_pump().expect("事件泵创建");
+        // 生成 1 秒静音 WAV 作为测试媒体（不依赖 lavfi/ffmpeg）。
+        let wav = std::env::temp_dir().join("tmpv-event-pump-test.wav");
+        let mut bytes = Vec::new();
+        let data_len = 8000u32 * 2;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8000u32.to_le_bytes());
+        bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+        std::fs::write(&wav, bytes).expect("写测试 WAV");
+        player.load_file(&wav).expect("loadfile");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut loaded = false;
+        let mut saw_property = false;
+        while std::time::Instant::now() < deadline && !(loaded && saw_property) {
+            match pump.wait_event(1.0) {
+                PlayerEvent::FileLoaded => loaded = true,
+                PlayerEvent::PropertyChanged { .. } => saw_property = true,
+                _ => {}
+            }
+        }
+        assert!(loaded, "应收到 FileLoaded 事件");
+        assert!(saw_property, "应收到属性变化事件");
+        drop(pump);
+        drop(_render);
+        player.shutdown(std::time::Duration::from_secs(5));
     }
 }
