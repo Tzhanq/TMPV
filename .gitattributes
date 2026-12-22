@@ -1,2 +1,2 @@
 # C# 版已归档，不计入仓库语言统计
-archive/** linguist-vendored=true
+archive/** linguist-vendored=true linguist-generated=true
