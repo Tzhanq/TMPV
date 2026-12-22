@@ -275,14 +275,14 @@ pub struct ThemeColors {
     pub accent: u32,
 }
 
-pub fn theme_colors(dark: bool) -> ThemeColors {
+pub fn theme_colors(dark: bool, accent: u32) -> ThemeColors {
     if dark {
         ThemeColors {
             bg: 0x000000,
             surface: 0x111418,
             text: 0xffffff,
             muted: 0x9aa4b2,
-            accent: 0x3b82f6,
+            accent,
         }
     } else {
         ThemeColors {
@@ -290,7 +290,7 @@ pub fn theme_colors(dark: bool) -> ThemeColors {
             surface: 0xffffff,
             text: 0x111418,
             muted: 0x5b6472,
-            accent: 0x3b82f6,
+            accent,
         }
     }
 }
@@ -580,7 +580,11 @@ mod tests {
 
     #[test]
     fn theme_colors_follow_theme() {
-        assert_ne!(theme_colors(true).bg, theme_colors(false).bg);
+        assert_ne!(
+            theme_colors(true, 0x3b82f6).bg,
+            theme_colors(false, 0x3b82f6).bg
+        );
+        assert_eq!(theme_colors(true, 0x22c55e).accent, 0x22c55e);
     }
 
     #[test]

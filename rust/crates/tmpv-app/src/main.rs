@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext, Bounds, QuitMode, TaskExt, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
-use tmpv_core::{Action, AppState, Effect, MediaKind, Size};
+use tmpv_core::{Action, AppState, Effect, MediaKind, Settings, Size};
 use tmpv_player::{Player, PlayerEvent};
 use tmpv_ui::TmpvView;
 
@@ -64,12 +64,27 @@ fn main() {
     }
 
     let mut state = AppState::default();
+    // 设置载入：损坏 fail-closed 回默认并提示（不带病运行）。
+    match tmpv_platform::settings_file::load() {
+        Ok(Some(text)) => match Settings::parse(&text) {
+            Ok(settings) => state.apply_settings(settings),
+            Err(err) => eprintln!("设置损坏已回默认：{err}"),
+        },
+        Ok(None) => {}
+        Err(err) => eprintln!("{err}，已回默认设置"),
+    }
+    let initial_pinned = state.settings.pinned;
     let paths: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
-    let initial_effects = if paths.is_empty() {
-        Vec::new()
-    } else {
-        state.reduce(Action::OpenPaths(paths))
-    };
+    let mut initial_effects = vec![
+        Effect::SetVolume(state.volume),
+        Effect::SetSpeed(state.regular_speed),
+    ];
+    if initial_pinned {
+        initial_effects.push(Effect::SetAlwaysOnTop(true));
+    }
+    if !paths.is_empty() {
+        initial_effects.extend(state.reduce(Action::OpenPaths(paths)));
+    }
 
     let sink_player = player.clone();
     let sink_assembly = Rc::clone(&assembly);
@@ -247,6 +262,32 @@ fn dispatch_effects(
                     let _ = rect;
                     feedback.push(Action::EffectFailed {
                         message: "当前平台无边框未实现".into(),
+                    });
+                }
+            }
+            Effect::PersistSettings(settings) => {
+                if let Err(err) = tmpv_platform::settings_file::save(&settings.serialize()) {
+                    feedback.push(Action::EffectFailed { message: err });
+                }
+            }
+            Effect::SetAlwaysOnTop(pinned) => {
+                #[cfg(target_os = "windows")]
+                {
+                    if let Some(hwnd) = assembly.hwnd.get() {
+                        if let Err(err) = tmpv_platform::windows::set_always_on_top(hwnd, *pinned) {
+                            feedback.push(Action::EffectFailed { message: err });
+                        }
+                    } else {
+                        feedback.push(Action::EffectFailed {
+                            message: "窗口句柄未就绪，置顶未生效".into(),
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = pinned;
+                    feedback.push(Action::EffectFailed {
+                        message: "当前平台置顶未实现".into(),
                     });
                 }
             }

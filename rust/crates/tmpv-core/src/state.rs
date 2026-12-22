@@ -9,6 +9,7 @@ use crate::geometry::{
 };
 use crate::media::MediaKind;
 use crate::playlist::Playlist;
+use crate::settings::{CornerStyle, Language, Settings, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackStatus {
@@ -64,6 +65,11 @@ pub enum Action {
     /// 当前媒体尺寸已知（组装层探针回灌），决定横竖屏最小尺寸套。
     MediaSizeKnown(Size),
     ToggleTheme,
+    SetThemeMode(ThemeMode),
+    SetLanguage(Language),
+    SetAccent(u32),
+    SetCornerStyle(CornerStyle),
+    TogglePin,
     /// libmpv 事件回灌（带加载代次，旧代次事件丢弃）。
     /// 状态只从事件来，不乐观猜测（进度/播完靠猜是旧病根）。
     PlayerLoaded {
@@ -114,6 +120,9 @@ pub enum Effect {
     /// 窗口矩形调整（无边框进入/退出、播放列表开关）。
     SetWindowRect(Rect),
     SetFullscreen(bool),
+    SetAlwaysOnTop(bool),
+    /// 设置变更后持久化（组装层原子写，失败回灌提示）。
+    PersistSettings(Settings),
 }
 
 #[derive(Debug, Clone)]
@@ -131,7 +140,7 @@ pub struct AppState {
     pub fullscreen_panels: FullscreenPanels,
     pub media_size: Option<Size>,
     pub borderless: Option<BorderlessRecord>,
-    pub dark_theme: bool,
+    pub settings: Settings,
     /// 当前播放位置/总时长（秒），事件回灌；未知为 None。
     pub position: Option<f64>,
     pub duration: Option<f64>,
@@ -161,7 +170,7 @@ impl Default for AppState {
             fullscreen_panels: FullscreenPanels::default(),
             media_size: None,
             borderless: None,
-            dark_theme: true,
+            settings: Settings::default(),
             position: None,
             duration: None,
             error_message: None,
@@ -173,6 +182,23 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub fn dark_theme(&self) -> bool {
+        self.settings.theme.is_dark()
+    }
+
+    /// 启动时载入设置：一切字段同步到运行状态一份。
+    pub fn apply_settings(&mut self, settings: Settings) {
+        self.volume = settings.volume;
+        self.regular_speed = settings.regular_speed;
+        self.long_press_speed = settings.long_press_speed;
+        self.playlist_open = settings.playlist_open;
+        self.settings = settings;
+    }
+
+    fn persist(&self, effects: &mut Vec<Effect>) {
+        effects.push(Effect::PersistSettings(self.settings.clone()));
+    }
+
     /// 当前实际倍速：长按中用长按倍速，否则常规倍速。
     pub fn effective_speed(&self) -> f64 {
         if self.long_press_active {
@@ -265,6 +291,8 @@ impl AppState {
             }
             Action::SetRegularSpeed(speed) => {
                 self.regular_speed = speed;
+                self.settings.regular_speed = speed;
+                self.persist(&mut effects);
                 if !self.long_press_active {
                     effects.push(Effect::SetSpeed(speed));
                 }
@@ -283,6 +311,8 @@ impl AppState {
             }
             Action::SetVolume(volume) => {
                 self.volume = volume.clamp(0.0, 500.0);
+                self.settings.volume = self.volume;
+                self.persist(&mut effects);
                 effects.push(Effect::SetVolume(self.volume));
             }
             Action::ToggleMute => {
@@ -292,6 +322,8 @@ impl AppState {
             Action::TogglePlaylist => {
                 // 播放列表显隐只由 UI 状态驱动，不发无实际作用的平台效果。
                 self.playlist_open = !self.playlist_open;
+                self.settings.playlist_open = self.playlist_open;
+                self.persist(&mut effects);
             }
             Action::ToggleBorderless { window, video } => {
                 if self.window_mode == WindowMode::Borderless {
@@ -354,7 +386,34 @@ impl AppState {
                 }
             }
             Action::ToggleTheme => {
-                self.dark_theme = !self.dark_theme;
+                self.settings.theme = if self.settings.theme.is_dark() {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                };
+                self.persist(&mut effects);
+            }
+            Action::SetThemeMode(mode) => {
+                self.settings.theme = mode;
+                self.persist(&mut effects);
+            }
+            Action::SetLanguage(language) => {
+                self.settings.language = language;
+                self.persist(&mut effects);
+            }
+            Action::SetAccent(accent) => {
+                self.settings.accent = accent;
+                self.settings = self.settings.clone().sanitized();
+                self.persist(&mut effects);
+            }
+            Action::SetCornerStyle(corner) => {
+                self.settings.corner = corner;
+                self.persist(&mut effects);
+            }
+            Action::TogglePin => {
+                self.settings.pinned = !self.settings.pinned;
+                effects.push(Effect::SetAlwaysOnTop(self.settings.pinned));
+                self.persist(&mut effects);
             }
             Action::PlayerLoaded { generation, kind } => {
                 if generation == self.load_generation {
@@ -510,14 +569,16 @@ mod tests {
         assert!(matches!(&effects[0], Effect::LoadFile { path, .. } if path.ends_with("b.mp4")));
         let effects = state.reduce(Action::PreviousItem);
         assert!(matches!(&effects[0], Effect::LoadFile { path, .. } if path.ends_with("a.mp4")));
-        assert_eq!(
-            state.reduce(Action::SetRegularSpeed(1.5)),
-            vec![Effect::SetSpeed(1.5)]
+        assert!(
+            state
+                .reduce(Action::SetRegularSpeed(1.5))
+                .contains(&Effect::SetSpeed(1.5))
         );
         assert_eq!(state.effective_speed(), 1.5);
-        assert_eq!(
-            state.reduce(Action::SetVolume(110.0)),
-            vec![Effect::SetVolume(110.0)]
+        assert!(
+            state
+                .reduce(Action::SetVolume(110.0))
+                .contains(&Effect::SetVolume(110.0))
         );
         assert_eq!(
             state.reduce(Action::ToggleFullscreen),
@@ -626,12 +687,12 @@ mod tests {
         let mut state = AppState::default();
         state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
         let playlist0 = state.playlist_open;
-        let theme0 = state.dark_theme;
+        let theme0 = state.dark_theme();
         for round in 0..20 {
             state.reduce(Action::TogglePlaylist);
             assert_eq!(state.playlist_open, playlist0 != (round % 2 == 0));
             state.reduce(Action::ToggleTheme);
-            assert_eq!(state.dark_theme, theme0 != (round % 2 == 0));
+            assert_eq!(state.dark_theme(), theme0 != (round % 2 == 0));
             state.reduce(Action::ToggleFullscreen);
             state.reduce(Action::TogglePlayPause);
             state.reduce(Action::SeekTo(round as f64));
@@ -639,7 +700,7 @@ mod tests {
             state.reduce(Action::SetVolume(100.0 + round as f64));
         }
         assert_eq!(state.playlist_open, playlist0);
-        assert_eq!(state.dark_theme, theme0);
+        assert_eq!(state.dark_theme(), theme0);
         assert_eq!(state.window_mode, WindowMode::Normal);
     }
 
@@ -650,9 +711,10 @@ mod tests {
         let mut state = AppState::default();
         state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
         for _ in 0..20 {
-            assert_eq!(
-                state.reduce(Action::SetVolume(100.0)),
-                vec![Effect::SetVolume(100.0)]
+            assert!(
+                state
+                    .reduce(Action::SetVolume(100.0))
+                    .contains(&Effect::SetVolume(100.0))
             );
             assert_eq!(state.volume, 100.0);
             state.reduce(Action::SetRegularSpeed(1.5));
@@ -662,6 +724,33 @@ mod tests {
                 vec![Effect::SeekTo(10.0)]
             );
         }
+    }
+
+    #[test]
+    fn settings_actions_20_times_idempotent_and_persist() {
+        // 连测20次+影响面：主题/语言/圆角/置顶连切，播放状态与
+        // 列表/音量/倍速不受影响；每次变更都发持久化效果。
+        let mut state = AppState::default();
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        for round in 0..20 {
+            let effects = state.reduce(Action::ToggleTheme);
+            assert!(matches!(effects[0], Effect::PersistSettings(_)));
+            assert_eq!(state.dark_theme(), round % 2 == 1);
+            state.reduce(Action::SetLanguage(if round % 2 == 0 {
+                Language::En
+            } else {
+                Language::Zh
+            }));
+            state.reduce(Action::TogglePin);
+            assert_eq!(state.settings.pinned, round % 2 == 0);
+            // 影响面：播放/列表/音量/倍速恒定。
+            assert_eq!(state.status, PlaybackStatus::Opening);
+            assert!(state.playlist_open);
+            assert_eq!(state.volume, 100.0);
+            assert_eq!(state.regular_speed, 1.0);
+        }
+        assert!(state.dark_theme());
+        assert!(!state.settings.pinned);
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! 主题颜色只读 core `theme_colors`，与视频层底色同源。
 //! 工具栏排不下换行，按钮不缩小、文字不截断、不丢按钮。
 
+pub mod components;
+
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -14,10 +16,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
-    Action, AppState, Effect, Layout, Orientation, PROGRESS_GAP, PROGRESS_HEIGHT,
-    PROGRESS_LABEL_WIDTH, PlaybackStatus, Rect, Size, TOOLBAR_GAP, TOOLBAR_PADDING_X,
-    TOP_BAR_HEIGHT, ThemeColors, WindowMode, compute_layout, progress_fraction, seek_seconds_at,
-    theme_colors, toolbar_item_width,
+    ACCENT_PRESETS, Action, AppState, CornerStyle, Effect, Language, Layout, Orientation,
+    PROGRESS_GAP, PROGRESS_HEIGHT, PROGRESS_LABEL_WIDTH, PlaybackStatus, Rect, Size, TOOLBAR_GAP,
+    TOOLBAR_PADDING_X, TOP_BAR_HEIGHT, ThemeMode, WindowMode, compute_layout, progress_fraction,
+    seek_seconds_at, strings, theme_colors, toolbar_item_width,
 };
 
 /// 效果回调：组装层注入，执行效果并把失败回灌为 Action（不吞错误）。
@@ -43,6 +45,8 @@ pub struct TmpvView {
     video_status: Option<VideoStatusProbe>,
     /// 视频层状态说明（如实显示，不用假画面冒充已打通）。
     pub video_layer_note: String,
+    menu_open: bool,
+    appearance_open: bool,
 }
 
 impl TmpvView {
@@ -57,6 +61,8 @@ impl TmpvView {
             events: None,
             video_status: None,
             video_layer_note,
+            menu_open: false,
+            appearance_open: false,
         }
     }
 
@@ -185,28 +191,6 @@ impl TmpvView {
     }
 }
 
-fn button(
-    id: &'static str,
-    label: String,
-    palette: &ThemeColors,
-    active: bool,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(6.0))
-        .text_size(px(14.0))
-        .whitespace_nowrap()
-        .rounded(px(6.0))
-        .bg(rgb(if active {
-            palette.accent
-        } else {
-            palette.surface
-        }))
-        .text_color(rgb(palette.text))
-        .child(label)
-}
-
 fn format_time(seconds: Option<f64>) -> String {
     let total = seconds.unwrap_or(0.0).max(0.0) as u64;
     format!("{:02}:{:02}", total / 60, total % 60)
@@ -222,22 +206,23 @@ struct ToolbarItem {
 
 impl TmpvView {
     fn toolbar_items(&self) -> Vec<ToolbarItem> {
+        let t = strings(self.state.settings.language);
         let playing = self.state.status == PlaybackStatus::Playing;
         let fullscreen = self.state.window_mode == WindowMode::Fullscreen;
         let mut items = vec![
             ToolbarItem {
                 id: "prev",
-                label: "上一项".into(),
+                label: t.previous.into(),
                 active: false,
             },
             ToolbarItem {
                 id: "play",
-                label: if playing { "暂停" } else { "播放" }.into(),
+                label: if playing { t.pause } else { t.play }.into(),
                 active: playing,
             },
             ToolbarItem {
                 id: "next",
-                label: "下一项".into(),
+                label: t.next.into(),
                 active: false,
             },
         ];
@@ -259,7 +244,7 @@ impl TmpvView {
             });
             items.push(ToolbarItem {
                 id: "volume-down",
-                label: "音量-".into(),
+                label: format!("{}-", t.volume),
                 active: false,
             });
             items.push(ToolbarItem {
@@ -269,13 +254,18 @@ impl TmpvView {
             });
             items.push(ToolbarItem {
                 id: "volume-up",
-                label: "音量+".into(),
+                label: format!("{}+", t.volume),
                 active: false,
             });
         }
         items.push(ToolbarItem {
             id: "fullscreen",
-            label: if fullscreen { "退出全屏" } else { "全屏" }.into(),
+            label: if fullscreen {
+                t.exit_fullscreen
+            } else {
+                t.fullscreen
+            }
+            .into(),
             active: fullscreen,
         });
         items
@@ -329,7 +319,9 @@ impl Render for TmpvView {
             }
         }
 
-        let palette = theme_colors(self.state.dark_theme);
+        let palette = theme_colors(self.state.dark_theme(), self.state.settings.accent);
+        let radius = self.state.settings.corner.radius();
+        let t = strings(self.state.settings.language);
         let items = self.toolbar_items();
         let item_widths: Vec<f32> = items
             .iter()
@@ -360,11 +352,21 @@ impl Render for TmpvView {
             .playlist
             .current()
             .map(|item| item.display_name())
-            .unwrap_or_else(|| "未打开媒体（点击打开）".to_string());
+            .unwrap_or_else(|| t.no_media_click_open.to_string());
         let has_media = self.state.playlist.current().is_some();
 
-        // 顶栏：单行，TMPV + 文件名 + 主题/播放列表开关。
-        let top_bar = div()
+        // 顶栏单行：≡主菜单、TMPV、路径/文件名（省略号）、
+        // 分辨率、主题切换、齿轮（外观）、播放列表、置顶。
+        // 点播放列表隐藏时路径/文件名/分辨率立即隐藏（已确认规格）；
+        // 最小化/最大化/关闭为系统标题栏（自绘标题栏会破坏缩放
+        // 边框与最小尺寸守卫，待窗口形态批次统一处理，不放假按钮）。
+        let resolution = self
+            .state
+            .media_size
+            .map(|size| format!("{:.0}×{:.0}", size.width, size.height))
+            .unwrap_or_default();
+        let show_file_info = self.state.playlist_open;
+        let mut top_bar = div()
             .flex()
             .flex_row()
             .items_center()
@@ -374,44 +376,209 @@ impl Render for TmpvView {
             .px(px(12.0))
             .bg(rgb(palette.surface))
             .child(
+                components::button("menu", "≡".to_string(), &palette, radius, self.menu_open)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.menu_open = !view.menu_open;
+                        cx.notify();
+                    })),
+            )
+            .child(
                 div()
                     .text_color(rgb(palette.text))
                     .child("TMPV".to_string()),
-            )
+            );
+        if show_file_info {
+            top_bar = top_bar
+                .child(
+                    div()
+                        .id("open-files")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(rgb(palette.muted))
+                        .child(current_name)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
+                )
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(rgb(palette.muted))
+                        .child(resolution),
+                );
+        } else {
+            top_bar = top_bar.child(div().flex_1());
+        }
+        top_bar = top_bar
             .child(
-                div()
-                    .id("open-files")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(rgb(palette.muted))
-                    .child(current_name)
-                    .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
-            )
-            .child(
-                button(
+                components::button(
                     "theme",
-                    if self.state.dark_theme {
-                        "夜晚"
+                    if self.state.dark_theme() {
+                        t.night
                     } else {
-                        "白天"
+                        t.day
                     }
                     .to_string(),
                     &palette,
+                    radius,
                     false,
                 )
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::ToggleTheme, cx))),
             )
             .child(
-                button(
-                    "playlist",
-                    "播放列表".to_string(),
+                components::button(
+                    "appearance",
+                    "⚙".to_string(),
                     &palette,
+                    radius,
+                    self.appearance_open,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.appearance_open = !view.appearance_open;
+                    cx.notify();
+                })),
+            )
+            .child(
+                components::button(
+                    "playlist",
+                    t.playlist.to_string(),
+                    &palette,
+                    radius,
                     self.state.playlist_open,
                 )
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlaylist, cx))),
+            )
+            .child(
+                components::button(
+                    "pin",
+                    if self.state.settings.pinned {
+                        t.unpin
+                    } else {
+                        t.pin
+                    }
+                    .to_string(),
+                    &palette,
+                    radius,
+                    self.state.settings.pinned,
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePin, cx))),
+            );
+
+        // 主菜单下拉（组件库 menu）：只放真功能，不放假入口。
+        let main_menu = components::menu(&palette, radius)
+            .child(
+                components::button("menu-add", t.add_file.to_string(), &palette, radius, false)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.menu_open = false;
+                        view.open_files(cx);
+                    })),
+            )
+            .child(
+                components::button(
+                    "menu-appearance",
+                    t.settings.to_string(),
+                    &palette,
+                    radius,
+                    false,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.menu_open = false;
+                    view.appearance_open = true;
+                    cx.notify();
+                })),
+            );
+
+        // 外观弹窗（组件库 dialog/switch/setting_row）：主题/语言/
+        // 强调色/圆角，改动走 Action 一份设置、持久化、全局生效。
+        let dark = self.state.dark_theme();
+        let zh = self.state.settings.language == Language::Zh;
+        let rounded = self.state.settings.corner == CornerStyle::Rounded;
+        let mut accent_row = div().flex().flex_row().gap(px(8.0));
+        for (index, accent) in ACCENT_PRESETS.iter().enumerate() {
+            let accent = *accent;
+            accent_row = accent_row.child(
+                div()
+                    .id(("accent", index))
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(radius))
+                    .bg(rgb(accent))
+                    .border_2()
+                    .border_color(rgb(if self.state.settings.accent == accent {
+                        palette.text
+                    } else {
+                        palette.surface
+                    }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.dispatch(Action::SetAccent(accent), cx)
+                    })),
+            );
+        }
+        let appearance_dialog = components::dialog(&palette, radius, t.settings.to_string())
+            .child(components::setting_row(&palette, t.theme).child(
+                components::switch("sw-theme", &palette, radius, dark).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        let mode = if view.state.dark_theme() {
+                            ThemeMode::Light
+                        } else {
+                            ThemeMode::Dark
+                        };
+                        view.dispatch(Action::SetThemeMode(mode), cx);
+                    },
+                )),
+            ))
+            .child(
+                components::setting_row(&palette, t.language).child(
+                    components::button(
+                        "lang-toggle",
+                        if zh { "中文" } else { "English" }.to_string(),
+                        &palette,
+                        radius,
+                        false,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let language = if view.state.settings.language == Language::Zh {
+                            Language::En
+                        } else {
+                            Language::Zh
+                        };
+                        view.dispatch(Action::SetLanguage(language), cx);
+                    })),
+                ),
+            )
+            .child(components::setting_row(&palette, t.accent).child(accent_row))
+            .child(
+                components::setting_row(&palette, t.corner).child(
+                    components::button(
+                        "corner-toggle",
+                        if rounded { t.rounded } else { t.square }.to_string(),
+                        &palette,
+                        radius,
+                        false,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let corner = if view.state.settings.corner == CornerStyle::Rounded {
+                            CornerStyle::Square
+                        } else {
+                            CornerStyle::Rounded
+                        };
+                        view.dispatch(Action::SetCornerStyle(corner), cx);
+                    })),
+                ),
+            )
+            .child(
+                components::button(
+                    "appearance-close",
+                    t.close.to_string(),
+                    &palette,
+                    radius,
+                    false,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.appearance_open = false;
+                    cx.notify();
+                })),
             );
 
         // 视频区首帧门控：遮挡层（不透明主题底色）保留到当前代次
@@ -465,22 +632,22 @@ impl Render for TmpvView {
                     div()
                         .text_size(px(20.0))
                         .text_color(rgb(palette.text))
-                        .child("暂无播放内容".to_string()),
+                        .child(t.empty_title.to_string()),
                 )
                 .child(
                     div()
                         .text_color(rgb(palette.muted))
-                        .child("将视频文件或文件夹拖入窗口，或点击下方按钮添加".to_string()),
+                        .child(t.empty_hint.to_string()),
                 )
                 .child(
-                    button("add-file", "添加文件".to_string(), &palette, false)
+                    components::button("add-file", t.add_file.to_string(), &palette, radius, false)
                         .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
                 );
         } else if cover {
             video_area = video_area.bg(rgb(palette.bg)).child(
                 div()
                     .text_color(rgb(palette.muted))
-                    .child("加载中…".to_string()),
+                    .child(t.loading.to_string()),
             );
             if let Some(error) = &self.state.error_message {
                 video_area = video_area.child(
@@ -550,7 +717,7 @@ impl Render for TmpvView {
             playlist = playlist.child(
                 div()
                     .text_color(rgb(palette.muted))
-                    .child("播放列表为空".to_string()),
+                    .child(t.playlist_empty.to_string()),
             );
         }
 
@@ -639,9 +806,13 @@ impl Render for TmpvView {
                         .child(item.label),
                 );
             } else {
-                toolbar = toolbar.child(button(id, item.label, &palette, item.active).on_click(
-                    cx.listener(move |view, _, window, cx| view.on_toolbar_item(id, window, cx)),
-                ));
+                toolbar = toolbar.child(
+                    components::button(id, item.label, &palette, radius, item.active).on_click(
+                        cx.listener(move |view, _, window, cx| {
+                            view.on_toolbar_item(id, window, cx)
+                        }),
+                    ),
+                );
             }
         }
 
@@ -730,7 +901,26 @@ impl Render for TmpvView {
             } else {
                 div().flex().flex_row().flex_1().min_h(px(0.0)).child(left)
             };
-            root.child(top_bar).child(middle)
+            root.child(top_bar)
+                .child(middle)
+                .when(self.menu_open, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(TOP_BAR_HEIGHT))
+                            .left(px(8.0))
+                            .child(main_menu),
+                    )
+                })
+                .when(self.appearance_open, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(TOP_BAR_HEIGHT + 8.0))
+                            .right(px(8.0))
+                            .child(appearance_dialog),
+                    )
+                })
         }
     }
 }

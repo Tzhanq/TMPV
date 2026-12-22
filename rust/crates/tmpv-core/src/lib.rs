@@ -4,8 +4,10 @@
 //! 产生 [`Effect`]；界面只读状态、只发动作，播放器与平台层只执行效果。
 
 pub mod geometry;
+pub mod i18n;
 pub mod media;
 pub mod playlist;
+pub mod settings;
 pub mod state;
 
 pub use geometry::{
@@ -15,6 +17,8 @@ pub use geometry::{
     compute_layout, fullscreen_panels_next, min_window_size, playlist_width_for_window,
     progress_fraction, seek_seconds_at, theme_colors, toolbar_item_width, toolbar_rows,
 };
+pub use i18n::{Strings, strings};
 pub use media::MediaKind;
 pub use playlist::{Playlist, PlaylistItem};
+pub use settings::{ACCENT_PRESETS, CornerStyle, Language, SETTINGS_VERSION, Settings, ThemeMode};
 pub use state::{Action, AppState, Effect, PlaybackStatus, WindowMode};

@@ -230,7 +230,10 @@ impl Player {
             Effect::SetSpeed(speed) => self.set_property_double("speed", *speed)?,
             Effect::SetVolume(volume) => self.set_property_double("volume", *volume)?,
             Effect::SetMuted(muted) => self.set_property_flag("mute", *muted)?,
-            Effect::SetWindowRect(_) | Effect::SetFullscreen(_) => {
+            Effect::SetWindowRect(_)
+            | Effect::SetFullscreen(_)
+            | Effect::SetAlwaysOnTop(_)
+            | Effect::PersistSettings(_) => {
                 return Ok(false);
             }
         }

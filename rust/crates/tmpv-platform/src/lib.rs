@@ -2,6 +2,7 @@
 //! 做不到的明确标 No 且界面不出现入口；不留占位假接口。
 
 pub mod dialog;
+pub mod settings_file;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]
@@ -43,7 +44,7 @@ pub fn current_capabilities() -> PlatformCapabilities {
             borderless: Support::Unverified,
             fullscreen_edge_popups: Support::Unverified,
             overall_transparency: Support::No,
-            always_on_top: Support::No,
+            always_on_top: Support::Unverified,
             verified: "CI 构建验证；实机画面用户已确认，布局事务待实机复验",
         }
     }
