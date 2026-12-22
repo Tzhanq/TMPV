@@ -47,10 +47,10 @@ fn main() {
 
     // Windows：硬解走 d3d11va，与视频层同一 D3D11 设备直通。
     #[cfg(target_os = "windows")]
-    if let Some(player) = &player {
-        if let Err(err) = player.borrow().set_property_string("hwdec", "d3d11va") {
-            eprintln!("hwdec 设置失败（将软解）：{err}");
-        }
+    if let Some(player) = &player
+        && let Err(err) = player.borrow().set_property_string("hwdec", "d3d11va")
+    {
+        eprintln!("hwdec 设置失败（将软解）：{err}");
     }
     let layer_player = player.clone();
 
@@ -135,7 +135,7 @@ fn attach_video_layer(
     let Some(player) = player else {
         return view;
     };
-    let hwnd = match window.window_handle() {
+    let hwnd = match HasWindowHandle::window_handle(window) {
         Ok(handle) => match handle.as_raw() {
             RawWindowHandle::Win32(win32) => win32.hwnd.get(),
             _ => {
