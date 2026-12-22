@@ -1,10 +1,19 @@
-; TMPV Windows x64 installer (Inno Setup 6)
-; Built by TMPV.csproj after Publish: ISCC /DPublishDir=<publish> /DOutputDir=<publish> TMPV.iss
+; TMPV Windows installer (Inno Setup 6), per-arch: win-x64 / win-x86(32-bit) / win-arm64
+; Built by TMPV.csproj after Publish: ISCC /DPublishDir=<publish> /DOutputDir=<out> /DRid=<rid> /DArchAllowed=<arch> [/DArchMode=<mode>] /DDotNetArch=<arch> TMPV.iss
 #ifndef PublishDir
   #define PublishDir "..\publish"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\publish"
+#endif
+#ifndef Rid
+  #define Rid "win-x64"
+#endif
+#ifndef ArchAllowed
+  #define ArchAllowed "x64compatible"
+#endif
+#ifndef DotNetArch
+  #define DotNetArch "x64"
 #endif
 
 #define MyAppName "TMPV"
@@ -20,12 +29,14 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=TMPV-Setup-win-x64
+OutputBaseFilename=TMPV-Setup-{#Rid}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#ArchAllowed}
+#ifdef ArchMode
+ArchitecturesInstallIn64BitMode={#ArchMode}
+#endif
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\{#MyAppExeName}
@@ -38,7 +49,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Files]
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "TMPV-Setup-win-x64.exe,TMPV.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "TMPV-Setup-*.exe,TMPV-*.zip,TMPV.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -54,13 +65,13 @@ var
   I: Integer;
 begin
   Result := False;
-  if RegGetSubkeyNames(HKLM, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
+  if RegGetSubkeyNames(HKLM, 'SOFTWARE\dotnet\Setup\InstalledVersions\{#DotNetArch}\sharedfx\Microsoft.WindowsDesktop.App', Names) then
   begin
     for I := 0 to GetArrayLength(Names) - 1 do
       if Copy(Names[I], 1, 2) = '8.' then
         Result := True;
   end;
-  if (not Result) and RegGetSubkeyNames(HKCU, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
+  if (not Result) and RegGetSubkeyNames(HKCU, 'SOFTWARE\dotnet\Setup\InstalledVersions\{#DotNetArch}\sharedfx\Microsoft.WindowsDesktop.App', Names) then
   begin
     for I := 0 to GetArrayLength(Names) - 1 do
       if Copy(Names[I], 1, 2) = '8.' then
@@ -75,10 +86,10 @@ begin
   Result := True;
   if not DotNetDesktop8Installed() then
   begin
-    if MsgBox('TMPV needs the Microsoft .NET 8 Desktop Runtime (Windows x64) to run.' + #13#10 +
+    if MsgBox('TMPV needs the Microsoft .NET 8 Desktop Runtime (Windows {#DotNetArch}) to run.' + #13#10 +
               'Download it from the official Microsoft page:' + #13#10 +
               'https://dotnet.microsoft.com/en-us/download/dotnet/8.0' + #13#10 +
-              '(choose .NET Desktop Runtime, Windows, x64 installer)' + #13#10#13#10 +
+              '(choose .NET Desktop Runtime, Windows, {#DotNetArch} installer)' + #13#10#13#10 +
               'Open the download page now? Choose No to continue installing TMPV anyway.',
               mbInformation, MB_YESNO) = IDYES then
       ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/8.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);

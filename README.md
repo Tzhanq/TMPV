@@ -23,9 +23,9 @@
 
 ## 下载
 
-确认好的发布版请优先下载这个：[TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0)（Windows 64 位，安装包 `TMPV-Setup-win-x64.exe` 和便携式压缩包 `TMPV-win-x64.zip` 两种）。
+确认好的发布版请优先下载这个：[TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0)（Windows x64 已实测；另有 32 位 `TMPV-Setup-win-x86.exe` / `TMPV-win-x86.zip` 与 ARM64 `TMPV-Setup-win-arm64.exe` / `TMPV-win-arm64.zip`，未实测。每个架构都有安装包和便携式压缩包两种）。
 
-运行需要 Microsoft .NET 8 桌面运行时（Windows x64）：没装的话双击会没反应/提示安装，请到微软官方页面下载安装：https://dotnet.microsoft.com/en-us/download/dotnet/8.0 （选 .NET Desktop Runtime → Windows → x64 安装程序）。
+运行需要 Microsoft .NET 8 桌面运行时（选与下载版本相同的架构 x64 / x86 / ARM64）：没装的话双击会没反应/提示安装，请到微软官方页面下载安装：https://dotnet.microsoft.com/en-us/download/dotnet/8.0 （选 .NET Desktop Runtime → Windows → 对应架构安装程序）。Linux 版暂无：当前界面为 Windows 专属技术，Linux 需改写界面层后才能提供。
 
 ## 中文简介
 

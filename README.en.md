@@ -23,9 +23,9 @@
 
 ## Download
 
-Please download this confirmed release first: [TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0) (Windows 64-bit, installer `TMPV-Setup-win-x64.exe` and portable archive `TMPV-win-x64.zip`).
+Please download this confirmed release first: [TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0) (Windows x64 tested; 32-bit `TMPV-Setup-win-x86.exe` / `TMPV-win-x86.zip` and ARM64 `TMPV-Setup-win-arm64.exe` / `TMPV-win-arm64.zip` also provided, untested. Each architecture has an installer and a portable archive).
 
-TMPV needs the Microsoft .NET 8 Desktop Runtime (Windows x64). If it is not installed, download it from the official Microsoft page: https://dotnet.microsoft.com/en-us/download/dotnet/8.0 (choose .NET Desktop Runtime, Windows, x64 installer).
+TMPV needs the Microsoft .NET 8 Desktop Runtime matching the downloaded architecture (x64 / x86 / ARM64). If it is not installed, download it from the official Microsoft page: https://dotnet.microsoft.com/en-us/download/dotnet/8.0 (choose .NET Desktop Runtime, Windows, matching architecture). No Linux build yet: the current UI uses Windows-only technology; Linux requires a UI-layer rewrite.
 
 ## English Introduction
 

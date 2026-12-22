@@ -12,9 +12,15 @@
     <Version>1.0.0</Version>
     <Description>基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。</Description>
     <!-- libmpv 自动打包：固定版本，来源 shinchiro/mpv-winbuild-cmake GitHub Release（SourceForge 对非浏览器下载返回拦截页，改用 GitHub 直链） -->
-    <LibMpvArchive>mpv-dev-x86_64-20261210-git-afd386480c.7z</LibMpvArchive>
+    <!-- 按目标架构选 libmpv：win-x64->x86_64，win-x86(32位)->i686，win-arm64->aarch64；同为 20261210 固定版 -->
+    <LibMpvArch Condition="'$(RuntimeIdentifier)' == 'win-x86'">i686</LibMpvArch>
+    <LibMpvArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">aarch64</LibMpvArch>
+    <LibMpvArch Condition="'$(LibMpvArch)' == ''">x86_64</LibMpvArch>
+    <LibMpvArchive>mpv-dev-$(LibMpvArch)-20261210-git-afd386480c.7z</LibMpvArchive>
     <LibMpvUrl>https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/$(LibMpvArchive)</LibMpvUrl>
-    <LibMpvCacheDir>$(MSBuildProjectDirectory)\obj\libmpv\</LibMpvCacheDir>
+    <LibMpvCacheDir>$(MSBuildProjectDirectory)\obj\libmpv-$(LibMpvArch)\</LibMpvCacheDir>
+    <TmpvRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</TmpvRid>
+    <TmpvRid Condition="'$(TmpvRid)' == ''">win-x64</TmpvRid>
   </PropertyGroup>
   <ItemGroup>
     <None Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
@@ -51,9 +57,17 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md"
           DestinationFolder="$([System.IO.Path]::GetFullPath('$(PublishDir)'))" SkipUnchangedFiles="true" />
   </Target>
-  <!-- publish 后用 Inno Setup 生成 Windows x64 安装包到 publish 目录，随产物一起上传（无需改 workflow）。
+  <!-- publish 后用 Inno Setup 生成对应架构安装包到 publish 目录，随产物一起上传（无需改 workflow）。
        GitHub windows-latest 预装 Inno Setup 6；找不到 ISCC 时报错，不静默缺安装包。 -->
-  <Target Name="BuildInstaller" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $iscc=@('C:\Program Files (x86)\Inno Setup 6\ISCC.exe','C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $iscc) { $c=Get-Command ISCC -ErrorAction SilentlyContinue; if ($c) { $iscc=$c.Source } }; if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found, installer not built' }; $pub=[IO.Path]::GetFullPath('$(PublishDir)').TrimEnd('\'); $iss=[IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\installer\TMPV.iss'); &amp; $iscc ('/DPublishDir='+$pub) ('/DOutputDir='+$pub) $iss; if ($LASTEXITCODE -ne 0) { throw 'ISCC installer build failed' }; if (-not (Test-Path (Join-Path $pub 'TMPV-Setup-win-x64.exe'))) { throw 'TMPV-Setup-win-x64.exe missing after ISCC' }&quot;" />
+  <Target Name="BuildInstaller" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT' and '$(RuntimeIdentifier)' != ''">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $rid='$(TmpvRid)'; $arch=@{'win-x64'='x64compatible';'win-x86'='x86compatible';'win-arm64'='arm64'}[$rid]; $mode=@{'win-x64'='x64compatible';'win-arm64'='arm64'}[$rid]; $dn=@{'win-x64'='x64';'win-x86'='x86';'win-arm64'='arm64'}[$rid]; $iscc=@('C:\Program Files (x86)\Inno Setup 6\ISCC.exe','C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $iscc) { $c=Get-Command ISCC -ErrorAction SilentlyContinue; if ($c) { $iscc=$c.Source } }; if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found, installer not built' }; $pub=[IO.Path]::GetFullPath('$(PublishDir)').TrimEnd('\'); $out=if ($env:TMPV_INSTALLER_OUT) { $env:TMPV_INSTALLER_OUT } else { $pub }; $iss=[IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\installer\TMPV.iss'); $args=@(('/DPublishDir='+$pub),('/DOutputDir='+$out),('/DRid='+$rid),('/DArchAllowed='+$arch),('/DDotNetArch='+$dn)); if ($mode) { $args+=('/DArchMode='+$mode) }; &amp; $iscc @args $iss; if ($LASTEXITCODE -ne 0) { throw 'ISCC installer build failed' }; $setup=Join-Path $out ('TMPV-Setup-'+$rid+'.exe'); if (-not (Test-Path $setup)) { throw ($setup+' missing after ISCC') }&quot;" />
+  </Target>
+
+  <!-- 主 publish(win-x64) 后在项目内继续生成 win-x86(32位) 与 win-arm64：
+       各自 publish 到临时子目录、压成便携 zip、安装包由内层 publish 的 BuildInstaller 生成到外层 publish 根目录，
+       随现有 TMPV-win-x64 产物一起上传（workflow 不用改）。内层用 TMPVSkipOtherArch 防递归。 -->
+  <Target Name="BuildOtherArchPackages" AfterTargets="BuildInstaller"
+          Condition="'$(OS)' == 'Windows_NT' and '$(RuntimeIdentifier)' == 'win-x64' and '$(TMPVSkipOtherArch)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $pub=[IO.Path]::GetFullPath('$(PublishDir)').TrimEnd('\'); foreach ($rid in @('win-x86','win-arm64')) { $dir=Join-Path $pub ($rid+'-portable'); if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }; $env:TMPV_INSTALLER_OUT=$pub; dotnet publish '$(MSBuildProjectFullPath)' -c $(Configuration) -r $rid --self-contained false -o $dir -p:TMPVSkipOtherArch=true; if ($LASTEXITCODE -ne 0) { throw ('dotnet publish '+$rid+' failed') }; $env:TMPV_INSTALLER_OUT=$null; if (-not (Test-Path (Join-Path $dir 'libmpv-2.dll'))) { throw ($rid+' portable missing libmpv-2.dll') }; if (-not (Test-Path (Join-Path $pub ('TMPV-Setup-'+$rid+'.exe')))) { throw ($rid+' installer missing') }; $zip=Join-Path $pub ('TMPV-'+$rid+'.zip'); if (Test-Path $zip) { Remove-Item $zip -Force }; Remove-Item (Join-Path $dir 'TMPV.pdb') -Force -ErrorAction SilentlyContinue; Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip; Remove-Item $dir -Recurse -Force; Write-Host ('packaged '+$rid+': '+$zip) }&quot;" />
   </Target>
 </Project>
