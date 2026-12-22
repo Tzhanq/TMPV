@@ -19,7 +19,7 @@
 > **⚠ Note:** Any bug that appears in the player can be solved by right-clicking to close the player.
 
 > [!IMPORTANT]
-> **ⓘ Maintainer wanted:** The author no longer maintains this project. Maintainers are welcome to take over and keep improving it: fork it and open a Pull Request, or email tzhanq@126.com and I will add you as a collaborator so you can maintain this repository directly with your own account — no need to log in to mine.
+> **ⓘ Maintainer wanted:** The author maintains this project only occasionally — updates may come after a long time. Maintainers are welcome to take over and keep improving it: fork it and open a Pull Request, or email tzhanq@126.com and I will add you as a collaborator.
 
 ## Download
 
