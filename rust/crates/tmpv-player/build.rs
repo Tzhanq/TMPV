@@ -58,11 +58,16 @@ fn prepare_windows_import_lib(dir: &Path) {
 }
 
 /// Windows 运行时依赖定位：链接导入库只解决编译期，进程启动时
-/// 系统按 exe 所在目录找 libmpv-2.dll。主程序在 profile 目录，
-/// cargo test 的测试 exe 在 profile/deps，两处都放一份随包 DLL，
-/// 构建产物自带依赖，不靠 PATH、不靠 workflow 额外步骤。
-/// OUT_DIR 形如 target/<profile>/build/<crate>-<hash>/out，
-/// profile 目录是其上三级。
+/// 系统按 exe 所在目录找 libmpv-2.dll。产物位置不止一处：
+/// 主程序在 profile 目录，旧版 cargo test 的测试 exe 在
+/// profile/deps，新版 Cargo 把测试 exe 放在
+/// target/<profile>/build/<pkg>/<hash>/out（即 OUT_DIR 本身）。
+/// CI #13 实证：只复制到 profile 与 deps 时，测试 exe 仍
+/// STATUS_DLL_NOT_FOUND。根源是部署位置没覆盖实际产物位置，
+/// 所以三处都放一份随包 DLL，构建产物自带依赖，
+/// 不靠 PATH、不靠 workflow 额外步骤。
+/// profile 目录不按固定层级推导（Cargo 目录结构变过）：
+/// 从 OUT_DIR 向上找名为 build 的目录，其父目录即 profile。
 fn deploy_windows_runtime_dll(dir: &Path) {
     let dll = dir.join("libmpv-2.dll");
     if !dll.is_file() {
@@ -75,10 +80,19 @@ fn deploy_windows_runtime_dll(dir: &Path) {
     println!("cargo:rerun-if-changed={}", dll.display());
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR 未设置"));
-    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+    let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "build"))
+        .and_then(|build_dir| build_dir.parent())
+        .map(Path::to_path_buf)
+    else {
         panic!("无法从 OUT_DIR={} 推导 profile 目录", out_dir.display());
     };
-    for dest_dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
+    for dest_dir in [
+        out_dir.clone(),
+        profile_dir.clone(),
+        profile_dir.join("deps"),
+    ] {
         std::fs::create_dir_all(&dest_dir)
             .unwrap_or_else(|e| panic!("创建 {} 失败：{e}", dest_dir.display()));
         let dest = dest_dir.join("libmpv-2.dll");
