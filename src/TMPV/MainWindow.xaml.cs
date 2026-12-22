@@ -1323,12 +1323,18 @@ public partial class MainWindow : Window
         // 文字/次要文字/强调色永远不透明（alpha=255），绝对不随滑杆变。
         byte alpha = (byte)Math.Round(frameOpacity * 255);
         Color Frame(Color c) => Color.FromArgb(alpha, c.R, c.G, c.B);
-        SetFrameBrush("BgBrush", Frame(pal.Bg));
-        SetFrameBrush("PanelBrush", Frame(pal.Panel)); // 白天苹果白
-        SetFrameBrush("VideoAreaBrush", Frame(pal.VideoArea)); // 中间底色苹果灰同步透明
+        // 背景图片（皮肤）：有图时顶栏/底栏/播放列表/中间区半透明，
+        // 透出 RootGrid 上的图片（之前面板不透明把图片全盖住=功能消失）；
+        // 无图时完全按整体透明度，恢复纯色。文字刷子不受影响。
+        bool hasBg = !string.IsNullOrEmpty(_s.BackgroundImage);
+        byte panelAlpha = hasBg ? Math.Min(alpha, (byte)165) : alpha;
+        Color FramePanel(Color c) => Color.FromArgb(panelAlpha, c.R, c.G, c.B);
+        SetFrameBrush("BgBrush", FramePanel(pal.Bg));
+        SetFrameBrush("PanelBrush", FramePanel(pal.Panel)); // 白天苹果白
+        SetFrameBrush("VideoAreaBrush", FramePanel(pal.VideoArea)); // 中间底色苹果灰同步透明
         SetFrameBrush("BorderBrush", Frame(pal.Border)); // 分割线随整体透明
-        SetFrameBrush("PanelBrush2", Frame(pal.Panel2));
-        SetFrameBrush("HoverBrush", Frame(pal.Hover));
+        SetFrameBrush("PanelBrush2", FramePanel(pal.Panel2));
+        SetFrameBrush("HoverBrush", FramePanel(pal.Hover));
         SetStaticBrush("VideoBgBrush", Colors.Black);
         SetStaticBrush("TextBrush", pal.Text); // 文字信息透明度绝对不改变
         SetStaticBrush("MutedBrush", pal.Muted);
@@ -1348,7 +1354,7 @@ public partial class MainWindow : Window
                 ? "M12,5 A7,7 0 1 0 12,19 A7,7 0 1 0 12,5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M4.5,4.5 L6,6 M18,18 L19.5,19.5 M19.5,4.5 L18,6 M6,18 L4.5,19.5"
                 : "M20,14 A8,8 0 1 1 10,4 A6.5,6.5 0 0 0 20,14 Z");
         }
-        var hostColors = (Frame(pal.VideoArea), pal.Text, pal.Muted, accent);
+        var hostColors = (FramePanel(pal.VideoArea), pal.Text, pal.Muted, accent);
         if (_lastHostColors != hostColors)
         {
             _lastHostColors = hostColors;
