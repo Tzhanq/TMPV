@@ -18,6 +18,9 @@
 > [!WARNING]
 > **⚠ Note:** Any bug that appears in the player can be solved by right-clicking to close the player.
 
+> [!IMPORTANT]
+> **ⓘ Maintainer wanted:** The author no longer maintains this project. Maintainers are welcome to take over and keep improving it: fork it and open a Pull Request, or email tzhanq@126.com and I will add you as a collaborator so you can maintain this repository directly with your own account — no need to log in to mine.
+
 ## Download
 
 Please download this confirmed release first: [TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0) (Windows 64-bit, installer `TMPV-Setup-win-x64.exe` and portable archive `TMPV-win-x64.zip`).

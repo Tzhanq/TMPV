@@ -18,6 +18,9 @@
 > [!WARNING]
 > **⚠ 注意：** 播放器出现的所有 bug，都可以鼠标右键关闭播放器来解决。
 
+> [!IMPORTANT]
+> **ⓘ 招募维护者：** 作者不再维护这个项目了。欢迎有大佬接手继续维护、优化：可以直接 Fork 改完提 Pull Request，也可以邮件联系 tzhanq@126.com，我把你加为协作者，你用自己的账号就能直接维护这个仓库，不用登录我的账号。
+
 ## 下载
 
 确认好的发布版请优先下载这个：[TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0)（Windows 64 位，安装包 `TMPV-Setup-win-x64.exe` 和便携式压缩包 `TMPV-win-x64.zip` 两种）。
