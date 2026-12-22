@@ -225,7 +225,7 @@ impl Player {
                 self.command(&["seek", &seconds.to_string(), "relative"])?;
             }
             Effect::SeekTo(seconds) => {
-                self.command(&["seek", &seconds.to_string(), "absolute"])?;
+                self.command(&["seek", &seconds.to_string(), "absolute+exact"])?; // 精确落点，不跳关键帧
             }
             Effect::SetSpeed(speed) => self.set_property_double("speed", *speed)?,
             Effect::SetVolume(volume) => self.set_property_double("volume", *volume)?,

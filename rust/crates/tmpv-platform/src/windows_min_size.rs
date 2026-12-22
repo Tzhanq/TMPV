@@ -10,17 +10,21 @@
 #![cfg(target_os = "windows")]
 
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use tmpv_core::{Orientation, min_window_size};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWLP_WNDPROC, MINMAXINFO, SetWindowLongPtrW, WM_GETMINMAXINFO, WNDPROC,
+    CallWindowProcW, GWLP_WNDPROC, MINMAXINFO, SetWindowLongPtrW, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WNDPROC,
 };
 
 static ORIGINAL_PROC: AtomicIsize = AtomicIsize::new(0);
 static PORTRAIT: AtomicBool = AtomicBool::new(false);
+/// 缩放/移动结束回调（WM_EXITSIZEMOVE）：组装层接视频层刷新当前帧。
+static RESIZE_END: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 pub struct MinSizeGuard;
 
@@ -41,6 +45,10 @@ impl MinSizeGuard {
         Ok(Self)
     }
 
+    pub fn set_resize_end_callback(&self, callback: Box<dyn Fn() + Send + Sync>) {
+        let _ = RESIZE_END.set(callback);
+    }
+
     pub fn set_orientation(&self, orientation: Orientation) {
         PORTRAIT.store(orientation == Orientation::Portrait, Ordering::SeqCst);
     }
@@ -52,6 +60,11 @@ unsafe extern "system" fn min_size_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_EXITSIZEMOVE
+        && let Some(callback) = RESIZE_END.get()
+    {
+        callback();
+    }
     if msg == WM_GETMINMAXINFO {
         let orientation = if PORTRAIT.load(Ordering::SeqCst) {
             Orientation::Portrait

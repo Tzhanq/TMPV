@@ -111,6 +111,10 @@ pub fn playlist_width_for_window(window_width: f32) -> f32 {
 pub const TOOLBAR_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
 /// 进度条行高（时间 + 进度轨道）。
 pub const PROGRESS_HEIGHT: f32 = 28.0;
+/// 进度条时间标签固定宽与间距：轨道矩形由 core 一份算出，
+/// UI 填充与点击换算共用，不在界面里估算（估算偏了落点就不准）。
+pub const PROGRESS_LABEL_WIDTH: f32 = 40.0;
+pub const PROGRESS_GAP: f32 = 8.0;
 /// 工具栏按钮间距与左右内边距（布局计算与 UI 渲染共用）。
 pub const TOOLBAR_GAP: f32 = 8.0;
 pub const TOOLBAR_PADDING_X: f32 = 12.0;
@@ -163,8 +167,40 @@ pub struct Layout {
     pub playlist: Option<Rect>,
     /// 底部工作区（进度条 + 工具栏）矩形；全屏时为边缘弹出面板。
     pub bottom: Rect,
+    /// 进度轨道矩形（窗口坐标）：填充宽与点击落点共用同一份。
+    pub progress_track: Rect,
     pub playlist_width: f32,
     pub toolbar_rows: usize,
+}
+
+/// 总布局不变量（横竖屏、视频图片同一路径，方向/类型只是参数）：
+/// 非全屏时顶栏高 + 视频高 + 底部高恒等于窗口高，视频宽 + 列表宽
+/// 恒等于窗口宽，区域无缝填满窗口，不留露底色的空隙（底部黑条的根）。
+/// UI 必须按本布局的矩形精确渲染各区域高度，不得用内容自适应高度
+/// 另算一份（两份高度不一致正是黑条的为什么）。
+/// 进度填充比例：time-pos/duration 精确映射，起点 0、末尾 1 占满。
+pub fn progress_fraction(position: Option<f64>, duration: Option<f64>) -> f32 {
+    match (position, duration) {
+        (Some(pos), Some(dur)) if dur > 0.0 => (pos / dur).clamp(0.0, 1.0) as f32,
+        _ => 0.0,
+    }
+}
+
+/// 点击横坐标 → 跳转秒数：与填充同一轨道矩形双向精确对应，
+/// 轨道左端 0 秒、右端 duration（最后一秒占满）。
+pub fn seek_seconds_at(track: Rect, x: f32, duration: f64) -> f64 {
+    let frac = ((x - track.x) / track.size.width.max(1.0)).clamp(0.0, 1.0);
+    frac as f64 * duration.max(0.0)
+}
+
+fn progress_track(bottom: Rect) -> Rect {
+    let inset = TOOLBAR_PADDING_X + PROGRESS_LABEL_WIDTH + PROGRESS_GAP;
+    Rect::new(
+        bottom.x + inset,
+        bottom.y,
+        (bottom.size.width - inset * 2.0).max(0.0),
+        PROGRESS_HEIGHT.min(bottom.size.height),
+    )
 }
 
 pub fn compute_layout(
@@ -174,12 +210,12 @@ pub fn compute_layout(
     toolbar_item_widths: &[f32],
     show_progress: bool,
 ) -> Layout {
-    let playlist_width = playlist_width_for_window(window.width);
+    let playlist_width = playlist_width_for_window(window.width).min(window.width.max(0.0));
     if fullscreen {
         // 全屏视频铺满；底部/右侧面板盖在视频上，视频不缩不动。
         // 工具栏可用宽 = 全屏宽。
         let rows = toolbar_rows(toolbar_item_widths, window.width);
-        let bottom_h = bottom_workspace_height(rows, show_progress);
+        let bottom_h = bottom_workspace_height(rows, show_progress).min(window.height.max(0.0));
         return Layout {
             window,
             top_bar: None,
@@ -191,6 +227,12 @@ pub fn compute_layout(
                 window.height,
             )),
             bottom: Rect::new(0.0, window.height - bottom_h, window.width, bottom_h),
+            progress_track: progress_track(Rect::new(
+                0.0,
+                window.height - bottom_h,
+                window.width,
+                bottom_h,
+            )),
             playlist_width,
             toolbar_rows: rows,
         };
@@ -199,25 +241,24 @@ pub fn compute_layout(
     let video_w = (window.width - list_w).max(0.0);
     // 工具栏只在视频区下方，可用宽 = 视频区宽。
     let rows = toolbar_rows(toolbar_item_widths, video_w);
-    let bottom_h = bottom_workspace_height(rows, show_progress);
+    // 底部高钳制在顶栏以下可用高内，视频高取剩余：三者之和恒等于
+    // 窗口高，任意窗口尺寸都不留空隙、不重叠。
+    let below_top = (window.height - TOP_BAR_HEIGHT).max(0.0);
+    let bottom_h = bottom_workspace_height(rows, show_progress).min(below_top);
+    let video_h = below_top - bottom_h;
     Layout {
         window,
-        top_bar: Some(Rect::new(0.0, 0.0, window.width, TOP_BAR_HEIGHT)),
-        video: Rect::new(
+        top_bar: Some(Rect::new(
             0.0,
-            TOP_BAR_HEIGHT,
-            video_w,
-            (window.height - TOP_BAR_HEIGHT - bottom_h).max(0.0),
-        ),
-        playlist: playlist_open.then(|| {
-            Rect::new(
-                video_w,
-                TOP_BAR_HEIGHT,
-                playlist_width,
-                (window.height - TOP_BAR_HEIGHT).max(0.0),
-            )
-        }),
-        bottom: Rect::new(0.0, window.height - bottom_h, video_w, bottom_h),
+            0.0,
+            window.width,
+            TOP_BAR_HEIGHT.min(window.height.max(0.0)),
+        )),
+        video: Rect::new(0.0, TOP_BAR_HEIGHT, video_w, video_h),
+        playlist: playlist_open
+            .then(|| Rect::new(video_w, TOP_BAR_HEIGHT, playlist_width, below_top)),
+        bottom: Rect::new(0.0, TOP_BAR_HEIGHT + video_h, video_w, bottom_h),
+        progress_track: progress_track(Rect::new(0.0, TOP_BAR_HEIGHT + video_h, video_w, bottom_h)),
         playlist_width,
         toolbar_rows: rows,
     }
@@ -425,6 +466,94 @@ mod tests {
             fs.bottom.size.height,
             bottom_workspace_height(fs.toolbar_rows, true)
         );
+    }
+
+    #[test]
+    fn layout_fills_window_without_gaps_any_size() {
+        // 横竖最小尺寸 + 任意尺寸 × 列表开关 × 进度开关（视频/图片
+        // 只是 show_progress 参数不同）：区域无缝填满，不多黑条。
+        let items = [62.0, 48.0, 62.0, 44.0, 44.0, 62.0, 62.0, 36.0, 62.0, 48.0];
+        let sizes = [
+            Size::new(480.0, 300.0),
+            Size::new(370.0, 584.0),
+            Size::new(1240.0, 720.0),
+            Size::new(720.0, 1280.0),
+            Size::new(481.0, 301.0),
+            Size::new(371.0, 585.0),
+            Size::new(1920.0, 1080.0),
+            Size::new(300.0, 200.0),
+        ];
+        for window in sizes {
+            for playlist_open in [true, false] {
+                for show_progress in [true, false] {
+                    let layout =
+                        compute_layout(window, false, playlist_open, &items, show_progress);
+                    let top = layout.top_bar.expect("非全屏有顶栏");
+                    assert_eq!(top.y, 0.0);
+                    assert_eq!(layout.video.y, top.size.height);
+                    assert_eq!(layout.bottom.y, layout.video.y + layout.video.size.height);
+                    assert_eq!(
+                        layout.bottom.y + layout.bottom.size.height,
+                        window.height,
+                        "底部必须贴齐窗口底：{window:?} open={playlist_open} progress={show_progress}"
+                    );
+                    assert_eq!(layout.bottom.size.width, layout.video.size.width);
+                    if playlist_open {
+                        let list = layout.playlist.expect("列表打开有矩形");
+                        assert_eq!(list.x, layout.video.size.width);
+                        assert_eq!(list.x + list.size.width, window.width);
+                        assert_eq!(list.y + list.size.height, window.height);
+                    } else {
+                        assert_eq!(layout.video.size.width, window.width);
+                    }
+                }
+            }
+            let fs = compute_layout(window, true, false, &items, true);
+            assert_eq!(fs.video, Rect::new(0.0, 0.0, window.width, window.height));
+            assert_eq!(fs.bottom.y + fs.bottom.size.height, window.height);
+        }
+    }
+
+    #[test]
+    fn resize_roundtrip_20_times_layout_always_fills() {
+        // 用户测试标准：连续 20 次。最小↔放大往复 20 次，
+        // 横竖两套、视频/图片（进度开关）每一次都无缝填满。
+        let items = [62.0, 48.0, 62.0, 44.0, 44.0, 62.0, 62.0, 36.0, 62.0, 48.0];
+        for (small, large) in [
+            (Size::new(480.0, 300.0), Size::new(1240.0, 720.0)),
+            (Size::new(370.0, 584.0), Size::new(720.0, 1280.0)),
+        ] {
+            for show_progress in [true, false] {
+                for round in 0..20 {
+                    let window = if round % 2 == 0 { small } else { large };
+                    let layout = compute_layout(window, false, true, &items, show_progress);
+                    assert_eq!(layout.bottom.y + layout.bottom.size.height, window.height);
+                    assert_eq!(layout.video.y + layout.video.size.height, layout.bottom.y);
+                    assert!(layout.video.size.height > 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_mapping_boundaries_and_20_steps() {
+        assert_eq!(progress_fraction(Some(0.0), Some(11.0)), 0.0);
+        assert_eq!(progress_fraction(Some(11.0), Some(11.0)), 1.0);
+        assert_eq!(progress_fraction(Some(99.0), Some(11.0)), 1.0);
+        assert_eq!(progress_fraction(None, Some(11.0)), 0.0);
+        let track = Rect::new(60.0, 0.0, 200.0, PROGRESS_HEIGHT);
+        assert_eq!(seek_seconds_at(track, 60.0, 11.0), 0.0);
+        assert_eq!(seek_seconds_at(track, 260.0, 11.0), 11.0);
+        // 20 步均匀拖动：位置与填充比例双向对应、单调不跳变。
+        let mut prev = -1.0f64;
+        for step in 0..=20 {
+            let x = 60.0 + 200.0 * step as f32 / 20.0;
+            let seconds = seek_seconds_at(track, x, 11.0);
+            assert!(seconds > prev);
+            prev = seconds;
+            let frac = progress_fraction(Some(seconds), Some(11.0));
+            assert!((frac - step as f32 / 20.0).abs() < 0.001);
+        }
     }
 
     #[test]

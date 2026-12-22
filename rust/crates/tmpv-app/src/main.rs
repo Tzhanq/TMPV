@@ -336,6 +336,7 @@ fn attach_video_layer(
             None
         }
     };
+    let guard_for_resize = guard.clone();
     let view = match guard {
         Some(guard) => view.with_orientation_sink(Box::new(move |orientation| {
             guard.set_orientation(orientation);
@@ -353,9 +354,16 @@ fn attach_video_layer(
         on_presented,
     ) {
         Ok(layer) => {
-            let layer = Rc::new(layer);
-            let layout_layer = Rc::clone(&layer);
-            let status_layer = Rc::clone(&layer);
+            let layer = Arc::new(layer);
+            // 缩放结束主动刷新当前帧（视频/图片同一路径）。
+            if let Some(guard) = &guard_for_resize {
+                let refresh_layer = Arc::clone(&layer);
+                guard.set_resize_end_callback(Box::new(move || {
+                    refresh_layer.refresh_current_frame();
+                }));
+            }
+            let layout_layer = Arc::clone(&layer);
+            let status_layer = Arc::clone(&layer);
             let scale_assembly = Rc::clone(assembly);
             let mut view = view
                 .with_layout_sink(Box::new(move |layout, scale, background| {

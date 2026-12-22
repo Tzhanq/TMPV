@@ -62,6 +62,9 @@ pub struct VideoLayout {
 
 enum Msg {
     Layout(VideoLayout),
+    /// 缩放结束等时机主动刷新当前帧（播放/暂停/图片同一路径，
+    /// 不靠新帧到达；图片无新帧是反复缩放黑屏的为什么）。
+    RefreshCurrentFrame,
     Shutdown,
 }
 
@@ -99,7 +102,8 @@ unsafe extern "C" fn on_mpv_update(ctx: *mut c_void) {
 
 /// Windows 视频层句柄：组装层持有，布局变化时调用 `set_layout`。
 pub struct VideoLayer {
-    tx: Sender<Msg>,
+    // Mutex 包 Sender 使句柄可跨线程共享（缩放结束回调在窗口过程里调用）。
+    tx: Mutex<Sender<Msg>>,
     wake: Arc<Wake>,
     status: Arc<Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
@@ -146,7 +150,7 @@ impl VideoLayer {
             })
             .map_err(|e| format!("视频渲染线程创建失败：{e}"))?;
         Ok(Self {
-            tx,
+            tx: Mutex::new(tx),
             wake,
             status,
             thread: Some(thread),
@@ -154,7 +158,17 @@ impl VideoLayer {
     }
 
     pub fn set_layout(&self, layout: VideoLayout) {
-        let _ = self.tx.send(Msg::Layout(layout));
+        let _ = self.tx.lock().expect("发送锁").send(Msg::Layout(layout));
+        self.wake.wake();
+    }
+
+    /// 主动刷新当前帧：缩放结束（WM_EXITSIZEMOVE）由组装层调用。
+    pub fn refresh_current_frame(&self) {
+        let _ = self
+            .tx
+            .lock()
+            .expect("发送锁")
+            .send(Msg::RefreshCurrentFrame);
         self.wake.wake();
     }
 
@@ -166,7 +180,7 @@ impl VideoLayer {
 
 impl Drop for VideoLayer {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Shutdown);
+        let _ = self.tx.lock().expect("发送锁").send(Msg::Shutdown);
         self.wake.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -285,6 +299,8 @@ struct LayerState {
     committed_video: Option<VideoLayout>,
     /// 待办布局：事务未完成（无帧/失败）时保留，新帧到达重试。
     pending: Option<VideoLayout>,
+    /// 待刷新当前帧：布局事务完成或缩放结束置位，成功呈现才清。
+    refresh_pending: bool,
 }
 
 /// 渲染线程上下文：组装层注入的共享句柄打包，避免散参数。
@@ -319,6 +335,7 @@ fn run(
         video: None,
         committed_video: None,
         pending: None,
+        refresh_pending: false,
     };
 
     'outer: loop {
@@ -326,6 +343,7 @@ fn run(
         loop {
             match rx.try_recv() {
                 Ok(Msg::Layout(layout)) => state.pending = Some(layout),
+                Ok(Msg::RefreshCurrentFrame) => state.refresh_pending = true,
                 Ok(Msg::Shutdown) => break 'outer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'outer,
@@ -341,6 +359,9 @@ fn run(
                     if done {
                         state.pending = None;
                         presented = true;
+                        // 布局变了就刷新当前帧：双缓冲两面都填，
+                        // 暂停/图片无新帧也不黑（横竖/视频图片同路）。
+                        state.refresh_pending = true;
                     }
                     // done=false：无帧可渲染，待办保留，底色层兜底，
                     // 新帧到达（wake）自动重试。
@@ -353,7 +374,29 @@ fn run(
             }
         }
 
+        if state.pending.is_none() && state.refresh_pending {
+            // 还没有表面（首帧未到）时保留待刷新，布局事务成功后执行。
+            if let Some(surface) = &state.video {
+                // 渲染当前帧并呈现两次填满双缓冲：缩放后合成
+                // 翻到任一面都是当前画面，不露空白面。
+                match present_frame(&render, surface, 0)
+                    .and_then(|()| present_frame(&render, surface, 0))
+                {
+                    Ok(()) => {
+                        state.refresh_pending = false;
+                        presented = true;
+                        set_status(status, None);
+                    }
+                    Err(err) => {
+                        debug_log(&format!("当前帧刷新失败，保留重试：{err}"));
+                        set_status(status, Some(err));
+                    }
+                }
+            }
+        }
+
         if state.pending.is_none()
+            && !state.refresh_pending
             && let Some(surface) = &state.video
             && render.has_new_frame()
         {
@@ -385,13 +428,17 @@ fn run(
                     state.pending = Some(layout);
                     continue;
                 }
+                Ok(Msg::RefreshCurrentFrame) => {
+                    state.refresh_pending = true;
+                    continue;
+                }
                 Ok(Msg::Shutdown) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     break 'outer;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
             // 待办未完成时不能睡死：无帧也周期重试（图片/暂停场景）。
-            if state.pending.is_some() {
+            if state.pending.is_some() || (state.refresh_pending && state.video.is_some()) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             } else {
                 wake.wait();

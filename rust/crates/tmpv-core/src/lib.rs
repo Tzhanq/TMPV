@@ -9,10 +9,11 @@ pub mod playlist;
 pub mod state;
 
 pub use geometry::{
-    BorderlessRecord, FullscreenPanels, Layout, Orientation, PLAYLIST_WIDTH, PROGRESS_HEIGHT, Rect,
-    Size, TOOLBAR_GAP, TOOLBAR_HEIGHT, TOOLBAR_PADDING_X, TOOLBAR_ROW_HEIGHT, TOP_BAR_HEIGHT,
-    ThemeColors, bottom_workspace_height, compute_layout, fullscreen_panels_next, min_window_size,
-    playlist_width_for_window, theme_colors, toolbar_item_width, toolbar_rows,
+    BorderlessRecord, FullscreenPanels, Layout, Orientation, PLAYLIST_WIDTH, PROGRESS_GAP,
+    PROGRESS_HEIGHT, PROGRESS_LABEL_WIDTH, Rect, Size, TOOLBAR_GAP, TOOLBAR_HEIGHT,
+    TOOLBAR_PADDING_X, TOOLBAR_ROW_HEIGHT, TOP_BAR_HEIGHT, ThemeColors, bottom_workspace_height,
+    compute_layout, fullscreen_panels_next, min_window_size, playlist_width_for_window,
+    progress_fraction, seek_seconds_at, theme_colors, toolbar_item_width, toolbar_rows,
 };
 pub use media::MediaKind;
 pub use playlist::{Playlist, PlaylistItem};

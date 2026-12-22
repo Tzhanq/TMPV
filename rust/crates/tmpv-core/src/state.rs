@@ -620,6 +620,30 @@ mod tests {
     }
 
     #[test]
+    fn toggles_20_times_stay_consistent() {
+        // 用户测试标准：每个功能连续 20 次。播放列表/主题/全屏/
+        // 播放暂停/倍速/音量连切 20 次，状态每次正确翻转不漂移。
+        let mut state = AppState::default();
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        let playlist0 = state.playlist_open;
+        let theme0 = state.dark_theme;
+        for round in 0..20 {
+            state.reduce(Action::TogglePlaylist);
+            assert_eq!(state.playlist_open, playlist0 != (round % 2 == 0));
+            state.reduce(Action::ToggleTheme);
+            assert_eq!(state.dark_theme, theme0 != (round % 2 == 0));
+            state.reduce(Action::ToggleFullscreen);
+            state.reduce(Action::TogglePlayPause);
+            state.reduce(Action::SeekTo(round as f64));
+            state.reduce(Action::SetRegularSpeed(1.5));
+            state.reduce(Action::SetVolume(100.0 + round as f64));
+        }
+        assert_eq!(state.playlist_open, playlist0);
+        assert_eq!(state.dark_theme, theme0);
+        assert_eq!(state.window_mode, WindowMode::Normal);
+    }
+
+    #[test]
     fn volume_clamped_0_to_500() {
         let mut state = AppState::default();
         state.reduce(Action::SetVolume(999.0));

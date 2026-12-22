@@ -14,8 +14,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
-    Action, AppState, Effect, Layout, Orientation, PlaybackStatus, Rect, Size, TOOLBAR_GAP,
-    TOOLBAR_PADDING_X, TOOLBAR_ROW_HEIGHT, TOP_BAR_HEIGHT, ThemeColors, WindowMode, compute_layout,
+    Action, AppState, Effect, Layout, Orientation, PROGRESS_GAP, PROGRESS_HEIGHT,
+    PROGRESS_LABEL_WIDTH, PlaybackStatus, Rect, Size, TOOLBAR_GAP, TOOLBAR_PADDING_X,
+    TOP_BAR_HEIGHT, ThemeColors, WindowMode, compute_layout, progress_fraction, seek_seconds_at,
     theme_colors, toolbar_item_width,
 };
 
@@ -85,14 +86,45 @@ impl TmpvView {
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(33))
                     .await;
                 let alive = view.update(cx, |view, cx| {
                     let mut changed = false;
-                    let actions: Vec<Action> = match &view.events {
+                    let raw: Vec<Action> = match &view.events {
                         Some(events) => std::iter::from_fn(|| events.try_recv().ok()).collect(),
                         None => Vec::new(),
                     };
+                    // 进度事件合并为最新一份：显示跟实际位置走，
+                    // 不逐条重放旧位置造成滞后/跳变，其余事件不丢。
+                    let mut actions: Vec<Action> = Vec::with_capacity(raw.len());
+                    let mut latest_progress: Option<Action> = None;
+                    for action in raw {
+                        match action {
+                            Action::PlayerProgress {
+                                generation,
+                                position,
+                                duration,
+                            } => {
+                                let (prev_pos, prev_dur) = match &latest_progress {
+                                    Some(Action::PlayerProgress {
+                                        position: p,
+                                        duration: d,
+                                        ..
+                                    }) => (*p, *d),
+                                    _ => (None, None),
+                                };
+                                latest_progress = Some(Action::PlayerProgress {
+                                    generation,
+                                    position: position.or(prev_pos),
+                                    duration: duration.or(prev_dur),
+                                });
+                            }
+                            other => actions.push(other),
+                        }
+                    }
+                    if let Some(progress) = latest_progress {
+                        actions.push(progress);
+                    }
                     for action in actions {
                         view.dispatch(action, cx);
                         changed = true;
@@ -338,6 +370,7 @@ impl Render for TmpvView {
             .items_center()
             .gap(px(12.0))
             .h(px(TOP_BAR_HEIGHT))
+            .flex_shrink_0()
             .px(px(12.0))
             .bg(rgb(palette.surface))
             .child(
@@ -389,6 +422,7 @@ impl Render for TmpvView {
             .id("video-area")
             .w(px(layout.video.size.width))
             .h(px(layout.video.size.height))
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
@@ -482,11 +516,16 @@ impl Render for TmpvView {
         }
 
         // 右侧播放列表。
+        let playlist_height = layout
+            .playlist
+            .map(|rect| rect.size.height)
+            .unwrap_or(window_size.height);
         let mut playlist = div()
             .flex()
             .flex_col()
             .w(px(layout.playlist_width))
-            .h_full()
+            .h(px(playlist_height))
+            .flex_shrink_0()
             .bg(rgb(palette.surface))
             .p(px(8.0))
             .gap(px(4.0));
@@ -518,21 +557,21 @@ impl Render for TmpvView {
         // 底部工作区：进度条行 + 工具栏（换行不缩小）。
         let position = self.state.position;
         let duration = self.state.duration;
-        let fraction = match (position, duration) {
-            (Some(pos), Some(dur)) if dur > 0.0 => (pos / dur).clamp(0.0, 1.0) as f32,
-            _ => 0.0,
-        };
-        let bottom_width = layout.bottom.size.width;
+        let fraction = progress_fraction(position, duration);
+        let track = layout.progress_track;
         let progress = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .h(px(tmpv_core::PROGRESS_HEIGHT))
+            .gap(px(PROGRESS_GAP))
+            .h(px(PROGRESS_HEIGHT))
+            .flex_shrink_0()
             .px(px(TOOLBAR_PADDING_X))
             .bg(rgb(palette.surface))
             .child(
                 div()
+                    .w(px(PROGRESS_LABEL_WIDTH))
+                    .flex_shrink_0()
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
                     .child(format_time(position)),
@@ -540,14 +579,15 @@ impl Render for TmpvView {
             .child(
                 div()
                     .id("progress-track")
-                    .flex_1()
+                    .w(px(track.size.width))
+                    .flex_shrink_0()
                     .h(px(6.0))
                     .rounded(px(3.0))
                     .bg(rgb(palette.bg))
                     .child(
                         div()
                             .h_full()
-                            .w(px((bottom_width - 120.0).max(0.0) * fraction))
+                            .w(px(track.size.width * fraction))
                             .rounded(px(3.0))
                             .bg(rgb(palette.accent)),
                     )
@@ -557,32 +597,37 @@ impl Render for TmpvView {
                             // 点击位置换算到进度比例（轨道在窗口中的位置
                             // 由布局推导：底部工作区左 + 时间标签宽）。
                             if let Some(dur) = view.state.duration.filter(|d| *d > 0.0) {
-                                let track_x = TOOLBAR_PADDING_X + 48.0; // 内边距+时间标签+间距
-                                let track_w = (bottom_width - 120.0).max(1.0);
+                                // 落点换算用 core 轨道矩形同一份，不估算。
                                 let _ = window;
                                 let x = f32::from(event.position.x);
-                                let frac = ((x - track_x) / track_w).clamp(0.0, 1.0);
-                                view.dispatch(Action::SeekTo(frac as f64 * dur), cx);
+                                view.dispatch(Action::SeekTo(seek_seconds_at(track, x, dur)), cx);
                             }
                         }),
                     ),
             )
             .child(
                 div()
+                    .w(px(PROGRESS_LABEL_WIDTH))
+                    .flex_shrink_0()
                     .text_size(px(12.0))
                     .text_color(rgb(palette.muted))
                     .child(format_time(duration)),
             );
 
+        // 工具栏高度精确等于布局底部高减进度行：内容自适应高度
+        // 与布局不一致是底部黑条的根，禁止再用 min_h 另算一份。
+        let toolbar_height =
+            layout.bottom.size.height - if show_progress { PROGRESS_HEIGHT } else { 0.0 };
         let mut toolbar = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
+            .content_center()
             .gap(px(TOOLBAR_GAP))
-            .min_h(px(TOOLBAR_ROW_HEIGHT))
+            .h(px(toolbar_height.max(0.0)))
+            .flex_shrink_0()
             .px(px(TOOLBAR_PADDING_X))
-            .py(px(4.0))
             .bg(rgb(palette.surface));
         for item in items {
             let id = item.id;
@@ -604,6 +649,9 @@ impl Render for TmpvView {
             .flex()
             .flex_col()
             .w(px(layout.bottom.size.width))
+            .h(px(layout.bottom.size.height))
+            .flex_shrink_0()
+            .bg(rgb(palette.surface))
             .when(show_progress, |el| el.child(progress))
             .child(toolbar);
 
@@ -663,11 +711,24 @@ impl Render for TmpvView {
                 })
         } else {
             // 左列：视频 + 底部工作区（只在视频下方）；右列播放列表满高。
-            let left = div().flex().flex_col().child(video_area).child(bottom);
+            let left = div()
+                .flex()
+                .flex_col()
+                .w(px(layout.video.size.width))
+                .h_full()
+                .flex_shrink_0()
+                .child(video_area)
+                .child(bottom);
             let middle = if self.state.playlist_open {
-                div().flex().flex_row().flex_1().child(left).child(playlist)
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(left)
+                    .child(playlist)
             } else {
-                div().flex().flex_row().flex_1().child(left)
+                div().flex().flex_row().flex_1().min_h(px(0.0)).child(left)
             };
             root.child(top_bar).child(middle)
         }
