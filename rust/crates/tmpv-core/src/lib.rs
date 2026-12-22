@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod media;
 pub mod playlist;
 pub mod settings;
+pub mod shortcuts;
 pub mod state;
 
 pub use geometry::{
@@ -20,5 +21,9 @@ pub use geometry::{
 pub use i18n::{Strings, strings};
 pub use media::MediaKind;
 pub use playlist::{Playlist, PlaylistItem};
-pub use settings::{ACCENT_PRESETS, CornerStyle, Language, SETTINGS_VERSION, Settings, ThemeMode};
-pub use state::{Action, AppState, Effect, PlaybackStatus, WindowMode};
+pub use settings::{
+    ACCENT_PRESETS, CornerStyle, ExportFormat, Language, PlayMode, RECENT_LIMIT, SETTINGS_VERSION,
+    Settings, ThemeMode,
+};
+pub use shortcuts::{DEFAULT_BINDINGS, Shortcuts, default_shortcuts_string, normalize_key};
+pub use state::{Action, AppState, ChapterInfo, Effect, PlaybackStatus, TrackInfo, WindowMode};

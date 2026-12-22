@@ -1,6 +1,7 @@
 //! Windows 窗口控制：无边框进入/退出按 core 记录的矩形真移动窗口。
 //! 全屏由 GPUI 窗口接口切换（UI 统一入口），不在此重复实现。
-//! 置顶真接线（HWND_TOPMOST）；整体透明未实现标 No 无入口。
+//! 置顶真接线（HWND_TOPMOST）；整体透明在 system::set_window_opacity
+//! （分层窗口 alpha，未实机验证，能力自述标 Unverified）。
 
 #![cfg(target_os = "windows")]
 

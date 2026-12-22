@@ -1,6 +1,6 @@
 //! 播放列表纯逻辑：视频、图片、音频混排，同一套上一项/下一项。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::media::{MediaKind, kind_from_path};
 
@@ -8,12 +8,18 @@ use crate::media::{MediaKind, kind_from_path};
 pub struct PlaylistItem {
     pub path: PathBuf,
     pub kind: MediaKind,
+    /// 时长（秒），事件回灌后才有；未知为 None（列表先显示文件名）。
+    pub duration: Option<f64>,
 }
 
 impl PlaylistItem {
     pub fn new(path: PathBuf) -> Self {
         let kind = kind_from_path(&path);
-        Self { path, kind }
+        Self {
+            path,
+            kind,
+            duration: None,
+        }
     }
 
     pub fn display_name(&self) -> String {
@@ -54,6 +60,26 @@ impl Playlist {
         }
         self.items.push(PlaylistItem::new(path));
         self.items.len() - 1
+    }
+
+    /// 批量添加并去重（添加文件多选/打开文件夹同一路径），
+    /// 返回每条输入对应的索引（已存在返回原索引），不改变当前项。
+    pub fn add_many(&mut self, paths: Vec<PathBuf>) -> Vec<usize> {
+        paths.into_iter().map(|path| self.add(path)).collect()
+    }
+
+    /// 回填某路径的时长（播放事件探到后调用）；路径不在列表或
+    /// 秒数非法（负/非有限）返回 false，不写脏数据。
+    pub fn set_duration(&mut self, path: &Path, seconds: f64) -> bool {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return false;
+        }
+        if let Some(item) = self.items.iter_mut().find(|it| it.path == path) {
+            item.duration = Some(seconds);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn select(&mut self, index: usize) -> Option<&PlaylistItem> {
@@ -121,6 +147,48 @@ mod tests {
         assert_eq!(list.next_item().unwrap().kind, MediaKind::StillImage);
         assert!(list.next_item().is_none());
         assert_eq!(list.previous().unwrap().kind, MediaKind::Video);
+    }
+
+    #[test]
+    fn add_many_dedup_and_duration_20_times() {
+        // 连测20次+影响面：重复批量添加不增长、不改当前项，
+        // 时长回填幂等，其他项时长不受影响。
+        let mut list = Playlist::new();
+        let paths = vec![
+            PathBuf::from("/m/a.mp4"),
+            PathBuf::from("/m/b.jpg"),
+            PathBuf::from("/m/a.mp4"),
+        ];
+        for _ in 0..20 {
+            let indices = list.add_many(paths.clone());
+            assert_eq!(indices, vec![0, 1, 0]);
+            assert_eq!(list.items().len(), 2);
+            assert_eq!(list.current_index(), None);
+            assert!(list.set_duration(Path::new("/m/a.mp4"), 60.0));
+            assert_eq!(list.items()[0].duration, Some(60.0));
+            assert_eq!(list.items()[1].duration, None);
+        }
+        assert!(!list.set_duration(Path::new("/m/nope.mp4"), 1.0));
+        assert!(!list.set_duration(Path::new("/m/a.mp4"), -1.0));
+        assert!(!list.set_duration(Path::new("/m/a.mp4"), f64::NAN));
+        assert_eq!(list.items()[0].duration, Some(60.0));
+    }
+
+    #[test]
+    fn clear_and_remove_20_times_idempotent() {
+        let mut list = Playlist::new();
+        list.add_many(vec![PathBuf::from("/m/a.mp4"), PathBuf::from("/m/b.mp4")]);
+        list.select(0);
+        for _ in 0..20 {
+            list.remove(99); // 越界删除幂等无操作
+            assert_eq!(list.items().len(), 2);
+            assert_eq!(list.current_index(), Some(0));
+        }
+        for _ in 0..20 {
+            list.clear();
+            assert!(list.items().is_empty());
+            assert_eq!(list.current_index(), None);
+        }
     }
 
     #[test]

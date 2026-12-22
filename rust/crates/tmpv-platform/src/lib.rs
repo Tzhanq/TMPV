@@ -1,8 +1,11 @@
 //! 平台差异隔离：能力自述 + 各平台实现。
 //! 做不到的明确标 No 且界面不出现入口；不留占位假接口。
 
+pub mod clipboard;
 pub mod dialog;
+pub mod files;
 pub mod settings_file;
+pub mod system;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]
@@ -43,7 +46,10 @@ pub fn current_capabilities() -> PlatformCapabilities {
             video_backend: "libmpv D3D11 Render API + DirectComposition 下层（主题底色 + 视频）",
             borderless: Support::Unverified,
             fullscreen_edge_popups: Support::Unverified,
-            overall_transparency: Support::No,
+            // system::set_window_opacity 已实现分层窗口 alpha，
+            // 未实机验证；且分层 alpha 会让文字图标一起变淡，
+            // 与规格「文字图标不透明度不变」有差距，见 system.rs 标注。
+            overall_transparency: Support::Unverified,
             always_on_top: Support::Unverified,
             verified: "CI 构建验证；实机画面用户已确认，布局事务待实机复验",
         }

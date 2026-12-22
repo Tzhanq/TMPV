@@ -3,13 +3,16 @@
 //! `unsafe` 只允许出现在本 crate 的 FFI 边界内；界面层拿不到
 //! `mpv_handle`，只能经 [`Player`] 的语义方法操作。
 
+mod features;
+mod png;
 mod sys;
 
 pub mod render;
 
 use std::ffi::{CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::Mutex;
 
 use tmpv_core::Effect;
 
@@ -65,6 +68,9 @@ pub enum PlayerEvent {
 pub struct Player {
     handle: NonNull<sys::mpv_handle>,
     destroyed: bool,
+    /// 最近一次复制/导出当前帧写出的文件（apply_effect 只回 bool，
+    /// 路径经 `last_screenshot_path` 回传组装层放剪贴板/提示）。
+    last_screenshot: Mutex<Option<PathBuf>>,
 }
 
 // SAFETY: libmpv client API 允许跨线程调用（事件等待与 wakeup 除外需
@@ -84,6 +90,7 @@ impl Player {
         let player = Self {
             handle,
             destroyed: false,
+            last_screenshot: Mutex::new(None),
         };
         player.set_option("vo", "libmpv")?;
         player.set_option("terminal", "no")?;
@@ -144,6 +151,34 @@ impl Player {
         })
     }
 
+    pub fn set_property_int64(&self, name: &str, mut value: i64) -> Result<(), MpvError> {
+        let name = CString::new(name).expect("属性名不含 NUL");
+        // SAFETY: MPV_FORMAT_INT64 期望 int64_t*，value 在调用期间存活。
+        check(unsafe {
+            sys::mpv_set_property(
+                self.handle.as_ptr(),
+                name.as_ptr(),
+                sys::MPV_FORMAT_INT64,
+                (&raw mut value).cast(),
+            )
+        })
+    }
+
+    pub fn get_property_int64(&self, name: &str) -> Option<i64> {
+        let name = CString::new(name).ok()?;
+        let mut value: i64 = 0;
+        // SAFETY: MPV_FORMAT_INT64 写入 int64_t。
+        let code = unsafe {
+            sys::mpv_get_property(
+                self.handle.as_ptr(),
+                name.as_ptr(),
+                sys::MPV_FORMAT_INT64,
+                (&raw mut value).cast(),
+            )
+        };
+        (code >= 0).then_some(value)
+    }
+
     pub fn get_property_string(&self, name: &str) -> Option<String> {
         let name = CString::new(name).ok()?;
         // SAFETY: 返回的字符串需 mpv_free 释放。
@@ -194,8 +229,12 @@ impl Player {
         wait_event_on(self.handle.as_ptr(), timeout_seconds)
     }
 
-    /// 创建事件泵客户端：独立事件队列，观察进度/时长/暂停/媒体尺寸。
-    /// 状态只从事件回灌 core，不乐观猜测。
+    /// 创建事件泵客户端：独立事件队列，观察进度/时长/暂停/媒体尺寸，
+    /// 以及章节/字幕轨/音轨/轨道列表变化（完整版轨道与章节入口靠它
+    /// 刷新，不轮询）。状态只从事件回灌 core，不乐观猜测。
+    /// `sid`/`aid` 为 `no` 时数值为空（value=None）但事件照常到达；
+    /// `track-list` 是节点类型，以 NONE 格式观察只收变化通知，
+    /// 收到后组装层调 `query_tracks` 取全量。
     pub fn event_pump(&self) -> Result<EventPump, MpvError> {
         let name = CString::new("tmpv-events").expect("常量字符串");
         // SAFETY: handle 有效；返回新 client 句柄或空。
@@ -205,9 +244,12 @@ impl Player {
             message: "mpv_create_client 返回空指针".into(),
         })?;
         let pump = EventPump { handle };
-        for property in ["time-pos", "duration", "pause", "dwidth", "dheight"] {
+        for property in [
+            "time-pos", "duration", "pause", "dwidth", "dheight", "chapter", "sid", "aid",
+        ] {
             pump.observe(property)?;
         }
+        pump.observe_format("track-list", sys::MPV_FORMAT_NONE)?;
         Ok(pump)
     }
 
@@ -216,7 +258,19 @@ impl Player {
         unsafe { sys::mpv_wakeup(self.handle.as_ptr()) }
     }
 
-    /// 执行 core 产生的播放类效果；窗口类效果归平台层，这里忽略并返回 false。
+    /// 执行 core 产生的播放类效果，返回 true 表示已由播放器层处理。
+    ///
+    /// 返回 false（交组装层/平台层，不假装已处理）：
+    /// - 窗口类：`SetWindowRect`/`SetFullscreen`/`SetAlwaysOnTop`/
+    ///   `SetOpacity`（整体透明度含视频区是窗口合成，libmpv 无此能力）；
+    /// - `PersistSettings`（组装层原子写）；
+    /// - `SetPreventSleep`：这里尽力设 mpv 的 `stop-screensaver`，
+    ///   但 libmpv 渲染模式下它不保证阻止系统休眠，真防休眠归平台层；
+    /// - `QueryTracks`/`QueryDetails`：查询结果无法经 bool 回传，
+    ///   组装层拦截后调 `query_tracks()`/`query_details()` 回灌 core。
+    ///
+    /// `CopyFrame`/`ExportFrame` 写出的文件路径经
+    /// `last_screenshot_path()` 回传。
     pub fn apply_effect(&self, effect: &Effect) -> Result<bool, MpvError> {
         match effect {
             Effect::LoadFile { path, .. } => self.load_file(path)?,
@@ -230,10 +284,103 @@ impl Player {
             Effect::SetSpeed(speed) => self.set_property_double("speed", *speed)?,
             Effect::SetVolume(volume) => self.set_property_double("volume", *volume)?,
             Effect::SetMuted(muted) => self.set_property_flag("mute", *muted)?,
+            Effect::FrameStep { forward } => {
+                // mpv 逐帧命令自带暂停；上一帧为 frame-back-step。
+                self.command(&[if *forward {
+                    "frame-step"
+                } else {
+                    "frame-back-step"
+                }])?;
+            }
+            Effect::SetLoopPoints { a, b } => {
+                // 先校验再动属性，避免半套 AB 点；清除用 "no"。
+                if let (Some(a), Some(b)) = (a, b)
+                    && !(a.is_finite() && b.is_finite() && a < b)
+                {
+                    return Err(MpvError {
+                        code: -1,
+                        message: format!("AB 循环点无效：A={a} B={b}（须 A<B）"),
+                    });
+                }
+                // 先清后设，避免新 A 大于旧 B 时被 mpv 拒绝。
+                self.set_property_string("ab-loop-a", "no")?;
+                self.set_property_string("ab-loop-b", "no")?;
+                if let Some(a) = a {
+                    self.set_property_double("ab-loop-a", features::finite(*a, "AB 循环 A 点")?)?;
+                }
+                if let Some(b) = b {
+                    self.set_property_double("ab-loop-b", features::finite(*b, "AB 循环 B 点")?)?;
+                }
+            }
+            Effect::SetSubtitleTrack(id) => {
+                // None 或非正 id = 关闭字幕（sid=no）。
+                match id {
+                    Some(id) if *id > 0 => self.set_property_string("sid", &id.to_string())?,
+                    _ => self.set_property_string("sid", "no")?,
+                }
+            }
+            Effect::SetAudioTrack(id) => {
+                if *id > 0 {
+                    self.set_property_string("aid", &id.to_string())?;
+                } else {
+                    self.set_property_string("aid", "no")?;
+                }
+            }
+            Effect::AddSubtitle(path) => {
+                // sub-add + select：加载外挂字幕并立即选中。
+                self.command(&["sub-add", &path.to_string_lossy(), "select"])?;
+            }
+            Effect::SetSubtitleDelay(seconds) => {
+                let seconds = features::finite(*seconds, "字幕延迟")?;
+                self.set_property_double("sub-delay", seconds)?;
+            }
+            Effect::SetAudioDelay(seconds) => {
+                let seconds = features::finite(*seconds, "音频延迟")?;
+                self.set_property_double("audio-delay", seconds)?;
+            }
+            Effect::SelectChapter(index) => {
+                // 无章节/越界时 mpv 如实报错，不假装跳转成功。
+                self.set_property_int64("chapter", *index)?;
+            }
+            Effect::SetVideoRotate(degrees) => {
+                self.set_property_int64("video-rotate", features::normalize_rotate(*degrees))?;
+            }
+            Effect::SetAspect(aspect) => self.set_aspect(aspect)?,
+            Effect::SetCrop(crop) => self.set_crop(crop)?,
+            Effect::SetZoom(factor) => {
+                let factor = features::finite(*factor, "画面缩放")?;
+                if factor <= 0.0 {
+                    return Err(MpvError {
+                        code: -1,
+                        message: format!("画面缩放倍率必须为正数：{factor}"),
+                    });
+                }
+                self.set_property_double("video-zoom", features::zoom_log2(factor))?;
+            }
+            Effect::PanVideo { x, y } => {
+                let x = features::finite(*x, "画面平移 X")?;
+                let y = features::finite(*y, "画面平移 Y")?;
+                self.set_property_double("video-pan-x", x)?;
+                self.set_property_double("video-pan-y", y)?;
+            }
+            Effect::CopyFrame => {
+                self.copy_frame_to_temp()?;
+            }
+            Effect::ExportFrame { dir, format } => {
+                self.export_frame(dir, *format)?;
+            }
+            Effect::SetPreventSleep(prevent) => {
+                // mpv 侧尽力（播放中抑制屏保），真防休眠归平台层。
+                let _ = self.set_property_flag("stop-screensaver", *prevent);
+                return Ok(false);
+            }
             Effect::SetWindowRect(_)
             | Effect::SetFullscreen(_)
             | Effect::SetAlwaysOnTop(_)
-            | Effect::PersistSettings(_) => {
+            | Effect::SetOpacity(_)
+            | Effect::PersistSettings(_)
+            | Effect::QueryTracks
+            | Effect::QueryDetails => {
                 return Ok(false);
             }
         }
@@ -307,16 +454,14 @@ unsafe impl Send for EventPump {}
 
 impl EventPump {
     fn observe(&self, name: &str) -> Result<(), MpvError> {
+        self.observe_format(name, sys::MPV_FORMAT_DOUBLE)
+    }
+
+    fn observe_format(&self, name: &str, format: i32) -> Result<(), MpvError> {
         let name = CString::new(name).expect("属性名不含 NUL");
-        // SAFETY: handle 有效；format DOUBLE，pause/dwidth 等均可转 double。
-        check(unsafe {
-            sys::mpv_observe_property(
-                self.handle.as_ptr(),
-                0,
-                name.as_ptr(),
-                sys::MPV_FORMAT_DOUBLE,
-            )
-        })
+        // SAFETY: handle 有效；DOUBLE 时 pause/dwidth/chapter 等均可转
+        // double（sid/aid 为 no 时 data 为空）；NONE 只收变化通知。
+        check(unsafe { sys::mpv_observe_property(self.handle.as_ptr(), 0, name.as_ptr(), format) })
     }
 
     pub fn wait_event(&self, timeout_seconds: f64) -> PlayerEvent {

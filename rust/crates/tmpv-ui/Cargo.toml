@@ -10,6 +10,7 @@ publish.workspace = true
 gpui.workspace = true
 tmpv-core.workspace = true
 tmpv-platform.workspace = true
+tmpv-player.workspace = true
 
 [lints]
 workspace = true

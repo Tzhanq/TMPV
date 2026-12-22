@@ -9,9 +9,11 @@ publish.workspace = true
 [dependencies]
 gpui.workspace = true
 futures = "0.3"
+# 媒体扩展名判定复用 core 单一数据源（files::is_media_path），
+# core 为纯逻辑无平台依赖，全平台可用。
+tmpv-core.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-tmpv-core.workspace = true
 tmpv-player.workspace = true
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -20,7 +22,11 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Com",
+    "Win32_System_Power",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
