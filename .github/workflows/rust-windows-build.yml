@@ -1,0 +1,48 @@
+name: TMPV Rust prototype (Windows build check)
+
+# 只做构建检查，不发布、不替换现有 C# 版默认下载。
+# Windows 实机流畅度/无边框/透明仍需人工验证，CI 绿不等于可用。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-windows-build.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Download libmpv dev package (pinned)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z"
+          Invoke-WebRequest -Uri $url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev
+          echo "MPV_LIB_DIR=$PWD\mpv-dev" >> $env:GITHUB_ENV
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --release -p tmpv-app
+      - name: Smoke (libmpv load)
+        shell: pwsh
+        run: |
+          Copy-Item mpv-dev\libmpv-2.dll target\release\
+          .\target\release\tmpv.exe --smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tmpv-rust-prototype-windows-x64
+          path: |
+            rust/target/release/tmpv.exe
+            rust/target/release/libmpv-2.dll
