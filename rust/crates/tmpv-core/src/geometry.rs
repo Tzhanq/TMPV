@@ -557,6 +557,28 @@ mod tests {
     }
 
     #[test]
+    fn layout_idempotent_20_times_no_scale_drift() {
+        // 连点比例不变：同窗口+同状态算 20 次布局恒等，
+        // 布局只由窗口尺寸+状态决定，不累积、不重复乘缩放。
+        let items = [62.0, 48.0, 62.0, 44.0, 44.0, 62.0, 62.0, 36.0, 62.0, 48.0];
+        for window in [Size::new(480.0, 300.0), Size::new(370.0, 584.0)] {
+            let first = compute_layout(window, false, true, &items, true);
+            for _ in 0..20 {
+                assert_eq!(compute_layout(window, false, true, &items, true), first);
+            }
+            // 播放列表开关连点 20 次（开→关×10）回原布局。
+            let mut open = true;
+            for _ in 0..20 {
+                open = !open;
+                let layout = compute_layout(window, false, open, &items, true);
+                assert_eq!(layout.bottom.y + layout.bottom.size.height, window.height);
+            }
+            assert!(open);
+            assert_eq!(compute_layout(window, false, open, &items, true), first);
+        }
+    }
+
+    #[test]
     fn theme_colors_follow_theme() {
         assert_ne!(theme_colors(true).bg, theme_colors(false).bg);
     }
