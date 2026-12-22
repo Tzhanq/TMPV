@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rustc-link-lib=libmpv-2");
         if let Some(dir) = &lib_dir {
             prepare_windows_import_lib(dir);
+            deploy_windows_runtime_dll(dir);
         }
     } else {
         println!("cargo:rustc-link-lib=mpv");
@@ -54,4 +55,34 @@ fn prepare_windows_import_lib(dir: &Path) {
         "cargo:warning=MPV_LIB_DIR={} 下没有 libmpv-2.lib 也没有 libmpv.dll.a，链接将失败",
         dir.display()
     );
+}
+
+/// Windows 运行时依赖定位：链接导入库只解决编译期，进程启动时
+/// 系统按 exe 所在目录找 libmpv-2.dll。主程序在 profile 目录，
+/// cargo test 的测试 exe 在 profile/deps，两处都放一份随包 DLL，
+/// 构建产物自带依赖，不靠 PATH、不靠 workflow 额外步骤。
+/// OUT_DIR 形如 target/<profile>/build/<crate>-<hash>/out，
+/// profile 目录是其上三级。
+fn deploy_windows_runtime_dll(dir: &Path) {
+    let dll = dir.join("libmpv-2.dll");
+    if !dll.is_file() {
+        println!(
+            "cargo:warning=MPV_LIB_DIR={} 下没有 libmpv-2.dll，Windows 产物运行时将找不到依赖",
+            dir.display()
+        );
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", dll.display());
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR 未设置"));
+    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+        panic!("无法从 OUT_DIR={} 推导 profile 目录", out_dir.display());
+    };
+    for dest_dir in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
+        std::fs::create_dir_all(&dest_dir)
+            .unwrap_or_else(|e| panic!("创建 {} 失败：{e}", dest_dir.display()));
+        let dest = dest_dir.join("libmpv-2.dll");
+        std::fs::copy(&dll, &dest)
+            .unwrap_or_else(|e| panic!("复制 {} 到 {} 失败：{e}", dll.display(), dest.display()));
+    }
 }
