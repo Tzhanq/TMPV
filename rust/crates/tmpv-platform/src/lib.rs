@@ -1,6 +1,7 @@
 //! 平台差异隔离：统一能力接口 + 各平台实现。
 //! 某平台做不到时返回明确的“不支持”，界面如实提示，不假装成功。
 
+pub mod dialog;
 pub mod linux;
 pub mod macos;
 pub mod windows;

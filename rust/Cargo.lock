@@ -4920,6 +4920,8 @@ version = "0.0.1"
 name = "tmpv-platform"
 version = "0.0.1"
 dependencies = [
+ "futures",
+ "gpui",
  "tmpv-core",
  "tmpv-player",
  "windows 0.62.2",
@@ -4938,6 +4940,7 @@ version = "0.0.1"
 dependencies = [
  "gpui",
  "tmpv-core",
+ "tmpv-platform",
 ]
 
 [[package]]

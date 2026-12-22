@@ -6,8 +6,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, px, rgb,
+    Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
     Action, AppState, Effect, MediaKind, PLAYLIST_WIDTH, PlaybackStatus, Rect, TOOLBAR_HEIGHT,
@@ -43,6 +43,22 @@ impl TmpvView {
     pub fn with_video_rect_sink(mut self, sink: VideoRectSink) -> Self {
         self.on_video_rect = Some(sink);
         self
+    }
+
+    /// 打开系统文件对话框（platform 模块），选中后统一分发 OpenPaths：
+    /// 多选进播放列表并播放第一个（core 既有逻辑）。
+    fn open_files(&mut self, cx: &mut Context<Self>) {
+        let receiver = tmpv_platform::dialog::prompt_media_files(cx);
+        cx.spawn(async move |view, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && !paths.is_empty()
+            {
+                let _ = view.update(cx, |view, cx| {
+                    view.dispatch(Action::OpenPaths(paths), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -126,7 +142,7 @@ impl Render for TmpvView {
             .playlist
             .current()
             .map(|item| item.display_name())
-            .unwrap_or_else(|| "未打开媒体".to_string());
+            .unwrap_or_else(|| "未打开媒体（点击打开）".to_string());
         let kind = self.state.current_kind;
         let playing = self.state.status == PlaybackStatus::Playing;
 
@@ -146,9 +162,11 @@ impl Render for TmpvView {
             )
             .child(
                 div()
+                    .id("open-files")
                     .flex_1()
                     .text_color(rgb(palette.muted))
-                    .child(current_name),
+                    .child(current_name)
+                    .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
             )
             .child(
                 button(
@@ -335,9 +353,16 @@ impl Render for TmpvView {
         // 根节点不设底色：视频区必须透明露出下层原生视频；
         // 顶栏/工具栏/播放列表各自不透明底色。
         div()
+            .id("root")
             .flex()
             .flex_col()
             .size_full()
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                let paths = paths.paths().to_vec();
+                if !paths.is_empty() {
+                    view.dispatch(Action::OpenPaths(paths), cx);
+                }
+            }))
             .child(top_bar)
             .child(middle)
             .child(toolbar)
