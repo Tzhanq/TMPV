@@ -51,4 +51,9 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md"
           DestinationFolder="$([System.IO.Path]::GetFullPath('$(PublishDir)'))" SkipUnchangedFiles="true" />
   </Target>
+  <!-- publish 后用 Inno Setup 生成 Windows x64 安装包到 publish 目录，随产物一起上传（无需改 workflow）。
+       GitHub windows-latest 预装 Inno Setup 6；找不到 ISCC 时报错，不静默缺安装包。 -->
+  <Target Name="BuildInstaller" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop'; $iscc=@('C:\Program Files (x86)\Inno Setup 6\ISCC.exe','C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $iscc) { $c=Get-Command ISCC -ErrorAction SilentlyContinue; if ($c) { $iscc=$c.Source } }; if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found, installer not built' }; $pub=[IO.Path]::GetFullPath('$(PublishDir)').TrimEnd('\'); $iss=[IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\installer\TMPV.iss'); &amp; $iscc ('/DPublishDir='+$pub) ('/DOutputDir='+$pub) $iss; if ($LASTEXITCODE -ne 0) { throw 'ISCC installer build failed' }; if (-not (Test-Path (Join-Path $pub 'TMPV-Setup-win-x64.exe'))) { throw 'TMPV-Setup-win-x64.exe missing after ISCC' }&quot;" />
+  </Target>
 </Project>

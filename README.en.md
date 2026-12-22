@@ -18,6 +18,12 @@
 > [!WARNING]
 > **⚠ Note:** Any bug that appears in the player can be solved by right-clicking to close the player.
 
+## Download
+
+Please download this confirmed release first: [TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0) (Windows 64-bit, installer `TMPV-Setup-win-x64.exe` and portable archive `TMPV-win-x64.zip`).
+
+TMPV needs the Microsoft .NET 8 Desktop Runtime (Windows x64). If it is not installed, download it from the official Microsoft page: https://dotnet.microsoft.com/en-us/download/dotnet/8.0 (choose .NET Desktop Runtime, Windows, x64 installer).
+
 ## English Introduction
 
 A custom player based on MPV that recreates TikTok and Bilibili's long-press speed playback controls. Screenshot the video frame with a shortcut, save it to the clipboard, and paste it directly. Fast, smooth, and responsive.

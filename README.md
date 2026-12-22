@@ -18,6 +18,12 @@
 > [!WARNING]
 > **⚠ 注意：** 播放器出现的所有 bug，都可以鼠标右键关闭播放器来解决。
 
+## 下载
+
+确认好的发布版请优先下载这个：[TMPV v1.0.0 Releases](https://github.com/Tzhanq/TMPV/releases/tag/v1.0.0)（Windows 64 位，安装包 `TMPV-Setup-win-x64.exe` 和便携式压缩包 `TMPV-win-x64.zip` 两种）。
+
+运行需要 Microsoft .NET 8 桌面运行时（Windows x64）：没装的话双击会没反应/提示安装，请到微软官方页面下载安装：https://dotnet.microsoft.com/en-us/download/dotnet/8.0 （选 .NET Desktop Runtime → Windows → x64 安装程序）。
+
 ## 中文简介
 
 基于 MPV 的定制播放器，实现抖音、B站长按倍速播放控制效果，视频画面快捷键截图保存到粘贴板，可以直接粘贴，快、流畅、迅速。
