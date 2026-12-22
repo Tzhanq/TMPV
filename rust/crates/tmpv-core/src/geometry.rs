@@ -113,6 +113,30 @@ pub fn video_rect_with_playlist(
     )
 }
 
+/// 全屏边缘显隐（已确认规格）：鼠标到最下边弹底部工作区、到最右边
+/// 弹播放列表，移开瞬间消失；已弹出时鼠标在面板区域内保持显示，
+/// 否则点不到面板。触发带与面板尺寸单一数据源在此定义。
+pub const FULLSCREEN_EDGE_TRIGGER: f32 = 2.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FullscreenPanels {
+    pub bottom: bool,
+    pub right: bool,
+}
+
+pub fn fullscreen_panels_next(
+    current: FullscreenPanels,
+    pointer: (f32, f32),
+    window: Size,
+) -> FullscreenPanels {
+    let (x, y) = pointer;
+    let bottom = y >= window.height - FULLSCREEN_EDGE_TRIGGER
+        || (current.bottom && y >= window.height - TOOLBAR_HEIGHT);
+    let right = x >= window.width - FULLSCREEN_EDGE_TRIGGER
+        || (current.right && x >= window.width - PLAYLIST_WIDTH);
+    FullscreenPanels { bottom, right }
+}
+
 /// 窗口总宽在播放列表开关时的增减量：开则加列表宽，关则减。
 /// 视频区宽度不变，变的只是窗口。
 pub fn window_width_for_playlist(video_width: f32, playlist_width: f32, open: bool) -> f32 {
@@ -229,6 +253,22 @@ mod tests {
             true,
         );
         assert_eq!(closed, open);
+    }
+
+    #[test]
+    fn fullscreen_panels_edge_trigger_and_keep() {
+        let win = Size::new(1920.0, 1080.0);
+        let none = FullscreenPanels::default();
+        assert_eq!(fullscreen_panels_next(none, (960.0, 540.0), win), none);
+        let bottom = fullscreen_panels_next(none, (960.0, 1079.0), win);
+        assert!(bottom.bottom && !bottom.right);
+        // 已弹出时鼠标移到面板内保持，移出面板消失。
+        assert!(fullscreen_panels_next(bottom, (960.0, 1050.0), win).bottom);
+        assert!(!fullscreen_panels_next(bottom, (960.0, 900.0), win).bottom);
+        let right = fullscreen_panels_next(none, (1919.0, 540.0), win);
+        assert!(right.right && !right.bottom);
+        assert!(fullscreen_panels_next(right, (1800.0, 540.0), win).right);
+        assert!(!fullscreen_panels_next(right, (1000.0, 540.0), win).right);
     }
 
     #[test]

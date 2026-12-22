@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use crate::geometry::{BorderlessRecord, Rect};
+use crate::geometry::{
+    BorderlessRecord, FullscreenPanels, Orientation, Rect, Size, fullscreen_panels_next,
+};
 use crate::media::MediaKind;
 use crate::playlist::Playlist;
 
@@ -47,6 +49,17 @@ pub enum Action {
         video: Rect,
     },
     ToggleFullscreen,
+    /// 系统侧全屏状态变化回灌（Esc 由系统退出等），与状态机对齐。
+    FullscreenChanged(bool),
+    /// 全屏时鼠标位置（逻辑像素 + 窗口尺寸），边缘显隐由 core 判定。
+    FullscreenPointerMoved {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    /// 当前媒体尺寸已知（组装层探针回灌），决定横竖屏最小尺寸套。
+    MediaSizeKnown(Size),
     ToggleTheme,
     /// libmpv 事件回灌（带加载代次，旧代次事件丢弃）。
     PlayerLoaded {
@@ -89,6 +102,8 @@ pub struct AppState {
     pub muted: bool,
     pub playlist_open: bool,
     pub window_mode: WindowMode,
+    pub fullscreen_panels: FullscreenPanels,
+    pub media_size: Option<Size>,
     pub borderless: Option<BorderlessRecord>,
     pub dark_theme: bool,
     /// 加载代次：每次打开新媒体递增，旧文件迟到事件按代次丢弃。
@@ -108,6 +123,8 @@ impl Default for AppState {
             muted: false,
             playlist_open: true,
             window_mode: WindowMode::Normal,
+            fullscreen_panels: FullscreenPanels::default(),
+            media_size: None,
             borderless: None,
             dark_theme: true,
             load_generation: 0,
@@ -125,10 +142,18 @@ impl AppState {
         }
     }
 
+    /// 当前媒体方向；尺寸未知时按横屏（默认最小尺寸套）。
+    pub fn orientation(&self) -> Orientation {
+        self.media_size
+            .map(|size| size.orientation())
+            .unwrap_or(Orientation::Landscape)
+    }
+
     fn load_current(&mut self, effects: &mut Vec<Effect>) {
         if let Some(item) = self.playlist.current() {
             self.load_generation += 1;
             self.current_kind = item.kind;
+            self.media_size = None;
             self.status = PlaybackStatus::Opening;
             effects.push(Effect::LoadFile {
                 path: item.path.clone(),
@@ -236,7 +261,39 @@ impl AppState {
                 } else {
                     WindowMode::Normal
                 };
+                self.fullscreen_panels = FullscreenPanels::default();
                 effects.push(Effect::SetFullscreen(entering));
+            }
+            Action::FullscreenChanged(fullscreen) => {
+                self.window_mode = if fullscreen {
+                    WindowMode::Fullscreen
+                } else if self.window_mode == WindowMode::Fullscreen {
+                    WindowMode::Normal
+                } else {
+                    self.window_mode
+                };
+                if !fullscreen {
+                    self.fullscreen_panels = FullscreenPanels::default();
+                }
+            }
+            Action::FullscreenPointerMoved {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if self.window_mode == WindowMode::Fullscreen {
+                    self.fullscreen_panels = fullscreen_panels_next(
+                        self.fullscreen_panels,
+                        (x, y),
+                        Size::new(width, height),
+                    );
+                }
+            }
+            Action::MediaSizeKnown(size) => {
+                if size.width > 0.0 && size.height > 0.0 {
+                    self.media_size = Some(size);
+                }
             }
             Action::ToggleTheme => {
                 self.dark_theme = !self.dark_theme;
@@ -365,6 +422,39 @@ mod tests {
             state.reduce(Action::ToggleFullscreen),
             vec![Effect::SetFullscreen(false)]
         );
+    }
+
+    #[test]
+    fn fullscreen_panels_only_in_fullscreen() {
+        let mut state = AppState::default();
+        state.reduce(Action::FullscreenPointerMoved {
+            x: 960.0,
+            y: 1079.0,
+            width: 1920.0,
+            height: 1080.0,
+        });
+        assert!(!state.fullscreen_panels.bottom);
+        state.reduce(Action::ToggleFullscreen);
+        state.reduce(Action::FullscreenPointerMoved {
+            x: 960.0,
+            y: 1079.0,
+            width: 1920.0,
+            height: 1080.0,
+        });
+        assert!(state.fullscreen_panels.bottom);
+        state.reduce(Action::FullscreenChanged(false));
+        assert_eq!(state.window_mode, WindowMode::Normal);
+        assert!(!state.fullscreen_panels.bottom);
+    }
+
+    #[test]
+    fn media_size_drives_orientation() {
+        let mut state = AppState::default();
+        assert_eq!(state.orientation(), Orientation::Landscape);
+        state.reduce(Action::MediaSizeKnown(Size::new(720.0, 1280.0)));
+        assert_eq!(state.orientation(), Orientation::Portrait);
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        assert_eq!(state.orientation(), Orientation::Landscape);
     }
 
     #[test]

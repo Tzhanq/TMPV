@@ -247,7 +247,15 @@ fn run(
         if dirty_layout {
             dirty_layout = false;
             if let Some((r, scale)) = rect {
-                apply_layout(&device, &comp_device, &comp_visual, &mut surface, r, scale)?;
+                apply_layout(
+                    &device,
+                    &render,
+                    &comp_device,
+                    &comp_visual,
+                    &mut surface,
+                    r,
+                    scale,
+                )?;
             }
         }
 
@@ -300,8 +308,13 @@ fn run(
     Ok(())
 }
 
+/// 布局应用（Iris 经验）：只保留最新矩形（调用方已合并）；
+/// 尺寸变化时先建新交换链、把当前帧渲染进新链并 Present，
+/// 成功后才一次提交新内容+偏移，旧画面在此之前一直保留，
+/// 反复拉扯不露黑底/透明。无帧可渲染时保留旧链等下一帧。
 fn apply_layout(
     device: &ID3D11Device,
+    render: &RenderHandle,
     comp_device: &IDCompositionDevice,
     comp_visual: &IDCompositionVisual,
     surface: &mut Option<Surface>,
@@ -326,22 +339,37 @@ fn apply_layout(
             });
         }
         Some(s) if s.width != width || s.height != height => {
-            // 保留旧交换链画面直到新尺寸首帧 Present；ResizeBuffers
-            // 本身会丢弃旧缓冲，原型阶段先直切，抽搐问题实机验证后优化。
-            // SAFETY: 调用前无未释放的后缓冲引用（每帧用完即放）。
-            unsafe {
-                s.swap_chain
-                    .ResizeBuffers(
-                        0,
+            let new_chain = create_swap_chain(device, width, height)?;
+            // SAFETY: 后缓冲与 init device 同设备，格式满足 render_d3d11.h。
+            let tex: ID3D11Texture2D = unsafe { new_chain.GetBuffer(0) }
+                .map_err(|e| format!("新交换链后缓冲获取失败：{e}"))?;
+            match unsafe { render.render_d3d11(tex.as_raw()) } {
+                Ok(()) => {
+                    // SAFETY: new_chain 有效；resize 首帧不等待垂直同步，
+                    // 跟手优先，正常帧仍 Present(1)。
+                    unsafe { new_chain.Present(0, DXGI_PRESENT(0)) }
+                        .ok()
+                        .map_err(|e| format!("新交换链 Present 失败：{e}"))?;
+                    render.report_swap();
+                    // SAFETY: visual 有效；新内容与下方偏移同一次 Commit。
+                    unsafe {
+                        comp_visual
+                            .SetContent(&new_chain)
+                            .map_err(|e| format!("视觉 SetContent 失败：{e}"))?;
+                    }
+                    *surface = Some(Surface {
+                        swap_chain: new_chain,
                         width,
                         height,
-                        DXGI_FORMAT_B8G8R8A8_UNORM,
-                        Default::default(),
-                    )
-                    .map_err(|e| format!("交换链 ResizeBuffers 失败：{e}"))?;
+                    });
+                }
+                Err(err) => {
+                    // 无帧可渲染（未加载媒体等）：保留旧链画面，
+                    // 只更新偏移，下一帧到达时主循环按旧尺寸呈现，
+                    // 后续布局消息再重试新尺寸。不露黑底。
+                    log_line(&format!("resize 首帧渲染未就绪，保留旧画面：{err}"));
+                }
             }
-            s.width = width;
-            s.height = height;
         }
         _ => {}
     }

@@ -14,7 +14,7 @@ use gpui::{
     App, AppContext, Bounds, QuitMode, TaskExt, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, px, size,
 };
-use tmpv_core::{Action, AppState, Effect};
+use tmpv_core::{Action, AppState, Effect, Size};
 use tmpv_player::Player;
 use tmpv_ui::TmpvView;
 
@@ -139,6 +139,18 @@ fn smoke() {
     );
 }
 
+/// 媒体尺寸探针：查 libmpv dwidth/dheight，UI 回灌 core 决定横竖套。
+fn media_size_probe(player: &Option<Rc<RefCell<Player>>>) -> tmpv_ui::MediaSizeProbe {
+    let player = player.clone();
+    Box::new(move || {
+        let player = player.as_ref()?;
+        let player = player.borrow();
+        let width = player.get_property_double("dwidth")?;
+        let height = player.get_property_double("dheight")?;
+        (width > 0.0 && height > 0.0).then(|| Size::new(width as f32, height as f32))
+    })
+}
+
 /// Windows：创建 D3D11 视频层并接矩形回调；失败如实提示并保留状态文字。
 #[cfg(target_os = "windows")]
 fn attach_video_layer(
@@ -167,6 +179,21 @@ fn attach_video_layer(
             return view;
         }
     };
+    // 最小尺寸守卫与视频层独立：守卫失败只影响最小尺寸，如实记日志。
+    let guard = match tmpv_platform::windows_min_size::MinSizeGuard::install(hwnd) {
+        Ok(guard) => Some(Rc::new(guard)),
+        Err(err) => {
+            eprintln!("{err}");
+            None
+        }
+    };
+    let view = view.with_media_size_probe(media_size_probe(&Some(Rc::clone(player))));
+    let view = match guard {
+        Some(guard) => view.with_orientation_sink(Box::new(move |orientation| {
+            guard.set_orientation(orientation);
+        })),
+        None => view,
+    };
     match tmpv_platform::windows_video::VideoLayer::new(hwnd, &player.borrow()) {
         Ok(layer) => {
             let layer = Rc::new(layer);
@@ -191,7 +218,7 @@ fn attach_video_layer(
 fn attach_video_layer(
     view: TmpvView,
     _window: &gpui::Window,
-    _player: &Option<Rc<RefCell<Player>>>,
+    player: &Option<Rc<RefCell<Player>>>,
 ) -> TmpvView {
-    view
+    view.with_media_size_probe(media_size_probe(player))
 }

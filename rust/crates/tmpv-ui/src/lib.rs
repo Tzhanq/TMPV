@@ -6,12 +6,12 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render,
+    Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use tmpv_core::{
-    Action, AppState, Effect, MediaKind, PLAYLIST_WIDTH, PlaybackStatus, Rect, TOOLBAR_HEIGHT,
-    TOP_BAR_HEIGHT, video_rect_with_playlist,
+    Action, AppState, Effect, Orientation, PLAYLIST_WIDTH, PlaybackStatus, Rect, Size,
+    TOOLBAR_HEIGHT, TOP_BAR_HEIGHT, WindowMode, video_rect_with_playlist,
 };
 
 /// 效果回调：组装层注入，负责把播放类效果给 player、窗口类给 platform。
@@ -20,11 +20,20 @@ pub type EffectSink = Box<dyn FnMut(Vec<Effect>)>;
 /// 视频区矩形回调：逻辑像素矩形 + 缩放因子，组装层转交平台视频层。
 pub type VideoRectSink = Box<dyn FnMut(Rect, f32)>;
 
+/// 媒体尺寸探针：组装层注入，查播放器当前媒体宽高（逻辑像素）。
+pub type MediaSizeProbe = Box<dyn FnMut() -> Option<Size>>;
+
+/// 方向回调：媒体横竖变化时通知组装层更新平台最小尺寸套。
+pub type OrientationSink = Box<dyn FnMut(Orientation)>;
+
 pub struct TmpvView {
     state: AppState,
     sink: EffectSink,
     on_video_rect: Option<VideoRectSink>,
     last_video_rect: Option<(Rect, f32)>,
+    media_size_probe: Option<MediaSizeProbe>,
+    on_orientation: Option<OrientationSink>,
+    last_orientation: Option<Orientation>,
     /// 视频层状态说明（如实显示，不用假画面冒充已打通）。
     pub video_layer_note: String,
 }
@@ -36,6 +45,9 @@ impl TmpvView {
             sink,
             on_video_rect: None,
             last_video_rect: None,
+            media_size_probe: None,
+            on_orientation: None,
+            last_orientation: None,
             video_layer_note,
         }
     }
@@ -43,6 +55,22 @@ impl TmpvView {
     pub fn with_video_rect_sink(mut self, sink: VideoRectSink) -> Self {
         self.on_video_rect = Some(sink);
         self
+    }
+
+    pub fn with_media_size_probe(mut self, probe: MediaSizeProbe) -> Self {
+        self.media_size_probe = Some(probe);
+        self
+    }
+
+    pub fn with_orientation_sink(mut self, sink: OrientationSink) -> Self {
+        self.on_orientation = Some(sink);
+        self
+    }
+
+    /// 全屏开关统一入口：状态机与 GPUI 窗口同一步切换，不各写一份。
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch(Action::ToggleFullscreen, cx);
+        window.toggle_fullscreen();
     }
 
     /// 打开系统文件对话框（platform 模块），选中后统一分发 OpenPaths：
@@ -120,15 +148,42 @@ fn button(
 
 impl Render for TmpvView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 系统侧全屏状态与状态机对齐（Esc 由系统退出等情况）。
+        if window.is_fullscreen() != (self.state.window_mode == WindowMode::Fullscreen) {
+            let fullscreen = window.is_fullscreen();
+            self.state.reduce(Action::FullscreenChanged(fullscreen));
+        }
+        let fullscreen = self.state.window_mode == WindowMode::Fullscreen;
+        // 媒体尺寸探针：尺寸未知且有媒体时查一次，查到回灌 core。
+        if self.state.media_size.is_none()
+            && self.state.playlist.current().is_some()
+            && let Some(probe) = &mut self.media_size_probe
+            && let Some(size) = probe()
+        {
+            self.state.reduce(Action::MediaSizeKnown(size));
+        }
+        let orientation = self.state.orientation();
+        if self.last_orientation != Some(orientation) {
+            self.last_orientation = Some(orientation);
+            if let Some(sink) = &mut self.on_orientation {
+                sink(orientation);
+            }
+        }
         // 视频区矩形走 core 统一几何与布局常量，不在 UI 写死数字。
+        // 全屏视频铺满全窗口；面板弹出盖在上面，视频不缩不动。
         let size = window.bounds().size;
-        let rect = video_rect_with_playlist(
-            Rect::new(0.0, 0.0, f32::from(size.width), f32::from(size.height)),
-            TOP_BAR_HEIGHT,
-            TOOLBAR_HEIGHT,
-            PLAYLIST_WIDTH,
-            self.state.playlist_open,
-        );
+        let window_rect = Rect::new(0.0, 0.0, f32::from(size.width), f32::from(size.height));
+        let rect = if fullscreen {
+            window_rect
+        } else {
+            video_rect_with_playlist(
+                window_rect,
+                TOP_BAR_HEIGHT,
+                TOOLBAR_HEIGHT,
+                PLAYLIST_WIDTH,
+                self.state.playlist_open,
+            )
+        };
         let scale = window.scale_factor();
         if self.last_video_rect != Some((rect, scale)) {
             self.last_video_rect = Some((rect, scale));
@@ -192,29 +247,54 @@ impl Render for TmpvView {
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlaylist, cx))),
             );
 
-        // 视频区：视频在下层原生图层，界面此处透明露出画面；
-        // 只有视频层未打通（note 非空）时才黑底如实显示状态，不放假画面。
-        let video_area = div()
+        // 视频区透明规则：只有已有媒体且视频层就绪时才透明露出下层画面；
+        // 空状态/视频层未就绪一律不透明黑底，任何时候不透出桌面。
+        let has_media = self.state.playlist.current().is_some();
+        let video_transparent = has_media && self.video_layer_note.is_empty();
+        let mut video_area = div()
+            .id("video-area")
             .flex_1()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
-            .when(!self.video_layer_note.is_empty(), |el| {
-                el.bg(rgb(0x000000))
-                    .child(div().text_color(rgb(0xffffff)).child(match kind {
-                        MediaKind::StillImage => "图片".to_string(),
-                        MediaKind::AnimatedImage => "动图".to_string(),
-                        MediaKind::Audio => "音频".to_string(),
-                        _ => "视频区".to_string(),
-                    }))
+            .gap(px(12.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 {
+                        view.toggle_fullscreen(window, cx);
+                    }
+                }),
+            );
+        if !video_transparent {
+            video_area = video_area.bg(rgb(0x000000));
+            if !has_media {
+                // 空状态照旧版：暂无播放内容 + 拖入提示 + 添加文件按钮。
+                video_area = video_area
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .text_color(rgb(0xffffff))
+                            .child("暂无播放内容".to_string()),
+                    )
                     .child(
                         div()
                             .text_color(rgb(0x9aa4b2))
-                            .child(self.video_layer_note.clone()),
+                            .child("将视频文件或文件夹拖入窗口，或点击下方按钮添加".to_string()),
                     )
-            });
+                    .child(
+                        button("add-file", "添加文件".to_string(), &palette, false)
+                            .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
+                    );
+            } else {
+                video_area = video_area.child(
+                    div()
+                        .text_color(rgb(0x9aa4b2))
+                        .child(self.video_layer_note.clone()),
+                );
+            }
+        }
 
         // 右侧播放列表：满高，当前项高亮。
         let mut playlist = div()
@@ -249,17 +329,6 @@ impl Render for TmpvView {
                     .child("播放列表为空".to_string()),
             );
         }
-
-        let middle = if self.state.playlist_open {
-            div()
-                .flex()
-                .flex_row()
-                .flex_1()
-                .child(video_area)
-                .child(playlist)
-        } else {
-            div().flex().flex_row().flex_1().child(video_area)
-        };
 
         // 底部工具栏：只在视频区下方；静图隐藏进度/倍速（已确认照片范围）。
         let mut toolbar = div()
@@ -342,29 +411,90 @@ impl Render for TmpvView {
                 );
         }
         toolbar = toolbar.child(
-            button("fullscreen", "全屏".to_string(), &palette, false).on_click(cx.listener(
-                |view, _, window, cx| {
-                    view.dispatch(Action::ToggleFullscreen, cx);
-                    window.toggle_fullscreen();
-                },
-            )),
+            button(
+                "fullscreen",
+                if fullscreen { "退出全屏" } else { "全屏" }.to_string(),
+                &palette,
+                fullscreen,
+            )
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx))),
         );
 
-        // 根节点不设底色：视频区必须透明露出下层原生视频；
-        // 顶栏/工具栏/播放列表各自不透明底色。
-        div()
+        // 根节点不透明底色：只有视频区按规则透明，其余区域
+        // （含播放列表隐藏后空出的位置）都不透出桌面。
+        let root = div()
             .id("root")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
+            .bg(rgb(palette.bg))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 if !paths.is_empty() {
                     view.dispatch(Action::OpenPaths(paths), cx);
                 }
             }))
-            .child(top_bar)
-            .child(middle)
-            .child(toolbar)
+            .on_mouse_move(
+                cx.listener(|view, event: &gpui::MouseMoveEvent, window, cx| {
+                    if view.state.window_mode == WindowMode::Fullscreen {
+                        let size = window.bounds().size;
+                        view.dispatch(
+                            Action::FullscreenPointerMoved {
+                                x: f32::from(event.position.x),
+                                y: f32::from(event.position.y),
+                                width: f32::from(size.width),
+                                height: f32::from(size.height),
+                            },
+                            cx,
+                        );
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && view.state.window_mode == WindowMode::Fullscreen
+                {
+                    view.toggle_fullscreen(window, cx);
+                }
+            }));
+        if fullscreen {
+            // 真全屏：只显示视频铺满；底部工作区/播放列表按 core
+            // 边缘状态绝对定位盖在视频上，视频矩形不变。
+            let panels = self.state.fullscreen_panels;
+            root.child(video_area)
+                .when(panels.bottom, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(px(0.0))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .child(toolbar),
+                    )
+                })
+                .when(panels.right, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .right(px(0.0))
+                            .child(playlist),
+                    )
+                })
+        } else {
+            let middle = if self.state.playlist_open {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .child(video_area)
+                    .child(playlist)
+            } else {
+                div().flex().flex_row().flex_1().child(video_area)
+            };
+            root.child(top_bar).child(middle).child(toolbar)
+        }
     }
 }
