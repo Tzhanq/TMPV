@@ -8,7 +8,10 @@ pub mod media;
 pub mod playlist;
 pub mod state;
 
-pub use geometry::{BorderlessRecord, Orientation, Rect, Size};
+pub use geometry::{
+    BorderlessRecord, Orientation, PLAYLIST_WIDTH, Rect, Size, TOOLBAR_HEIGHT, TOP_BAR_HEIGHT,
+    video_rect_with_playlist,
+};
 pub use media::MediaKind;
 pub use playlist::{Playlist, PlaylistItem};
 pub use state::{Action, AppState, Effect, PlaybackStatus, WindowMode};

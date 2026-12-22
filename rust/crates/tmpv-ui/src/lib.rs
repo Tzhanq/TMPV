@@ -9,7 +9,10 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, Window, div, px, rgb,
 };
-use tmpv_core::{Action, AppState, Effect, MediaKind, PlaybackStatus, Rect};
+use tmpv_core::{
+    Action, AppState, Effect, MediaKind, PLAYLIST_WIDTH, PlaybackStatus, Rect, TOOLBAR_HEIGHT,
+    TOP_BAR_HEIGHT, video_rect_with_playlist,
+};
 
 /// 效果回调：组装层注入，负责把播放类效果给 player、窗口类给 platform。
 pub type EffectSink = Box<dyn FnMut(Vec<Effect>)>;
@@ -101,14 +104,14 @@ fn button(
 
 impl Render for TmpvView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 视频区矩形：顶栏 40 + 工具栏 48，播放列表开时右侧占 280。
+        // 视频区矩形走 core 统一几何与布局常量，不在 UI 写死数字。
         let size = window.bounds().size;
-        let playlist_w = if self.state.playlist_open { 280.0 } else { 0.0 };
-        let rect = Rect::new(
-            0.0,
-            40.0,
-            (f32::from(size.width) - playlist_w).max(1.0),
-            (f32::from(size.height) - 88.0).max(1.0),
+        let rect = video_rect_with_playlist(
+            Rect::new(0.0, 0.0, f32::from(size.width), f32::from(size.height)),
+            TOP_BAR_HEIGHT,
+            TOOLBAR_HEIGHT,
+            PLAYLIST_WIDTH,
+            self.state.playlist_open,
         );
         let scale = window.scale_factor();
         if self.last_video_rect != Some((rect, scale)) {
@@ -133,7 +136,7 @@ impl Render for TmpvView {
             .flex_row()
             .items_center()
             .gap(px(12.0))
-            .h(px(40.0))
+            .h(px(TOP_BAR_HEIGHT))
             .px(px(12.0))
             .bg(rgb(palette.surface))
             .child(
@@ -196,7 +199,7 @@ impl Render for TmpvView {
         let mut playlist = div()
             .flex()
             .flex_col()
-            .w(px(280.0))
+            .w(px(PLAYLIST_WIDTH))
             .h_full()
             .bg(rgb(palette.surface))
             .p(px(8.0))
@@ -243,7 +246,7 @@ impl Render for TmpvView {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .h(px(48.0))
+            .h(px(TOOLBAR_HEIGHT))
             .px(px(12.0))
             .bg(rgb(palette.surface))
             .child(

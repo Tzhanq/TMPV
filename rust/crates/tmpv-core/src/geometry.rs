@@ -88,6 +88,12 @@ pub fn fit_rect(container: Rect, media: Size) -> Rect {
 
 /// 播放列表打开/关闭时的视频区矩形。
 ///
+/// 布局尺寸单一数据源：顶栏/工具栏/播放列表宽只在此定义，
+/// UI 渲染与视频层矩形共用，禁止各处写死数字。
+pub const TOP_BAR_HEIGHT: f32 = 40.0;
+pub const TOOLBAR_HEIGHT: f32 = 48.0;
+pub const PLAYLIST_WIDTH: f32 = 280.0;
+
 /// 已确认规格：播放列表在右侧占满高；开关播放列表时视频不移动、
 /// 不变比例——因此视频区锚定左上角，列表只占右侧剩余宽度，
 /// 窗口总宽随列表开关增减，视频区本身保持不变。
