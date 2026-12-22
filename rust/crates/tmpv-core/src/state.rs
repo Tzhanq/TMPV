@@ -644,6 +644,27 @@ mod tests {
     }
 
     #[test]
+    fn repeated_same_setting_20_times_idempotent() {
+        // 全类规则：一切重复操作结果恒定。同一设定连发 20 次，
+        // 音量/倍速/跳转目标恒定不累积漂移。
+        let mut state = AppState::default();
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        for _ in 0..20 {
+            assert_eq!(
+                state.reduce(Action::SetVolume(100.0)),
+                vec![Effect::SetVolume(100.0)]
+            );
+            assert_eq!(state.volume, 100.0);
+            state.reduce(Action::SetRegularSpeed(1.5));
+            assert_eq!(state.regular_speed, 1.5);
+            assert_eq!(
+                state.reduce(Action::SeekTo(10.0)),
+                vec![Effect::SeekTo(10.0)]
+            );
+        }
+    }
+
+    #[test]
     fn volume_clamped_0_to_500() {
         let mut state = AppState::default();
         state.reduce(Action::SetVolume(999.0));
