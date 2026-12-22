@@ -88,6 +88,11 @@ pub enum Action {
         generation: u64,
         paused: bool,
     },
+    /// 首帧已呈现确认（平台渲染线程 Present 成功后回灌，带代次）。
+    /// 遮挡层只由它 + PlayerLoaded 共同撤掉，不由点播放/布局变化决定。
+    FirstFramePresented {
+        generation: u64,
+    },
     /// 效果执行失败回灌（组装层把错误送回状态统一提示，不吞掉）。
     EffectFailed {
         message: String,
@@ -134,6 +139,10 @@ pub struct AppState {
     pub error_message: Option<String>,
     /// 加载代次：每次打开新媒体递增，旧文件迟到事件按代次丢弃。
     pub load_generation: u64,
+    /// 已收到 PlayerLoaded 的代次（0=无）。
+    pub loaded_generation: u64,
+    /// 已确认首帧呈现的代次（0=无）。
+    pub first_frame_generation: u64,
 }
 
 impl Default for AppState {
@@ -157,6 +166,8 @@ impl Default for AppState {
             duration: None,
             error_message: None,
             load_generation: 0,
+            loaded_generation: 0,
+            first_frame_generation: 0,
         }
     }
 }
@@ -176,6 +187,14 @@ impl AppState {
         self.media_size
             .map(|size| size.orientation())
             .unwrap_or(Orientation::Landscape)
+    }
+
+    /// 遮挡层是否保留：有媒体但当前代次首帧未确认呈现时保留，
+    /// 加载几秒期间盖住，首帧输出才撤。视频/图片同一逻辑。
+    pub fn cover_visible(&self) -> bool {
+        self.playlist.current().is_some()
+            && !(self.loaded_generation == self.load_generation
+                && self.first_frame_generation == self.load_generation)
     }
 
     fn load_current(&mut self, effects: &mut Vec<Effect>) {
@@ -339,6 +358,7 @@ impl AppState {
             }
             Action::PlayerLoaded { generation, kind } => {
                 if generation == self.load_generation {
+                    self.loaded_generation = generation;
                     // 事件泵不知类型时传 Unknown，不覆盖打开时判定的类型。
                     if kind != MediaKind::Unknown {
                         self.current_kind = kind;
@@ -390,6 +410,11 @@ impl AppState {
                         }
                         _ => {}
                     }
+                }
+            }
+            Action::FirstFramePresented { generation } => {
+                if generation == self.load_generation {
+                    self.first_frame_generation = generation;
                 }
             }
             Action::EffectFailed { message } => {
@@ -568,6 +593,30 @@ mod tests {
         });
         assert_eq!(state.status, PlaybackStatus::Failed);
         assert_eq!(state.error_message.as_deref(), Some("解码失败"));
+    }
+
+    #[test]
+    fn cover_until_first_frame_presented() {
+        let mut state = AppState::default();
+        assert!(!state.cover_visible());
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/a.mp4")]));
+        let generation = state.load_generation;
+        // 点了播放/加载中：遮挡保留。
+        assert!(state.cover_visible());
+        // 只有 Loaded、首帧未呈现：仍保留。
+        state.reduce(Action::PlayerLoaded {
+            generation,
+            kind: MediaKind::Video,
+        });
+        assert!(state.cover_visible());
+        // 首帧呈现确认：撤遮挡。
+        state.reduce(Action::FirstFramePresented { generation });
+        assert!(!state.cover_visible());
+        // 切换媒体：新代次遮挡回来，旧代次首帧事件不撤。
+        state.reduce(Action::OpenPaths(vec![PathBuf::from("/m/b.jpg")]));
+        assert!(state.cover_visible());
+        state.reduce(Action::FirstFramePresented { generation });
+        assert!(state.cover_visible());
     }
 
     #[test]

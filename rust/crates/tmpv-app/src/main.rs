@@ -55,6 +55,7 @@ fn main() {
     let assembly = Rc::new(Assembly::default());
     // 事件泵：libmpv 事件 → Action 通道 → UI 回灌 core。
     let (event_tx, event_rx) = channel::<Action>();
+    let first_frame_tx = event_tx.clone();
     if let Some(player) = &player {
         match player.borrow().event_pump() {
             Ok(pump) => spawn_event_pump(pump, event_tx, Arc::clone(&assembly.generation)),
@@ -113,8 +114,13 @@ fn main() {
                             Some(rx) => view.with_event_receiver(rx),
                             None => view,
                         };
-                        let mut view =
-                            attach_video_layer(view, window, &layer_player, &layer_assembly);
+                        let mut view = attach_video_layer(
+                            view,
+                            window,
+                            &layer_player,
+                            &layer_assembly,
+                            &first_frame_tx,
+                        );
                         view.start_event_polling(cx);
                         // 初始效果失败同样回灌状态，不吞掉。
                         for feedback in
@@ -297,6 +303,7 @@ fn attach_video_layer(
     window: &gpui::Window,
     player: &Option<Rc<RefCell<Player>>>,
     assembly: &Rc<Assembly>,
+    first_frame_tx: &std::sync::mpsc::Sender<Action>,
 ) -> TmpvView {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Some(player) = player else {
@@ -335,7 +342,16 @@ fn attach_video_layer(
         })),
         None => view,
     };
-    match tmpv_platform::windows_video::VideoLayer::new(hwnd, &player.borrow()) {
+    let tx = first_frame_tx.clone();
+    let on_presented = Box::new(move |generation: u64| {
+        let _ = tx.send(Action::FirstFramePresented { generation });
+    });
+    match tmpv_platform::windows_video::VideoLayer::new(
+        hwnd,
+        &player.borrow(),
+        Arc::clone(&assembly.generation),
+        on_presented,
+    ) {
         Ok(layer) => {
             let layer = Rc::new(layer);
             let layout_layer = Rc::clone(&layer);
@@ -369,6 +385,7 @@ fn attach_video_layer(
     _window: &gpui::Window,
     _player: &Option<Rc<RefCell<Player>>>,
     _assembly: &Rc<Assembly>,
+    _first_frame_tx: &std::sync::mpsc::Sender<Action>,
 ) -> TmpvView {
     view
 }

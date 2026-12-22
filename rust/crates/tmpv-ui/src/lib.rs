@@ -381,8 +381,9 @@ impl Render for TmpvView {
                 .on_click(cx.listener(|view, _, _, cx| view.dispatch(Action::TogglePlaylist, cx))),
             );
 
-        // 视频区：有媒体时透明露出下层（底色层+视频），
-        // 空状态不透明主题底色 + 旧版空状态内容。
+        // 视频区首帧门控：遮挡层（不透明主题底色）保留到当前代次
+        // 首帧确认呈现才撤；加载期间不露空、不闪。空状态同底色。
+        let cover = self.state.cover_visible();
         let video_rect = layout.video;
         let mut video_area = div()
             .id("video-area")
@@ -441,6 +442,23 @@ impl Render for TmpvView {
                     button("add-file", "添加文件".to_string(), &palette, false)
                         .on_click(cx.listener(|view, _, _, cx| view.open_files(cx))),
                 );
+        } else if cover {
+            video_area = video_area.bg(rgb(palette.bg)).child(
+                div()
+                    .text_color(rgb(palette.muted))
+                    .child("加载中…".to_string()),
+            );
+            if let Some(error) = &self.state.error_message {
+                video_area = video_area.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(palette.surface))
+                        .text_color(rgb(palette.text))
+                        .child(error.clone()),
+                );
+            }
         } else if let Some(error) = &self.state.error_message {
             video_area = video_area.child(
                 div()

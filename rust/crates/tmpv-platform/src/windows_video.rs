@@ -21,6 +21,7 @@
 #![cfg(target_os = "windows")]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -106,7 +107,13 @@ pub struct VideoLayer {
 
 impl VideoLayer {
     /// 在给定 HWND 上创建视频层。player 必须已设置 vo=libmpv。
-    pub fn new(hwnd: isize, player: &Player) -> Result<Self, String> {
+    /// on_presented：每代次首帧 Present 成功后回调代次（首帧门控）。
+    pub fn new(
+        hwnd: isize,
+        player: &Player,
+        generation: Arc<AtomicU64>,
+        on_presented: Box<dyn Fn(u64) + Send>,
+    ) -> Result<Self, String> {
         let (tx, rx) = channel::<Msg>();
         let wake = Arc::new(Wake::default());
         let status = Arc::new(Mutex::new(None));
@@ -129,8 +136,12 @@ impl VideoLayer {
                     render,
                     comp,
                     rx,
-                    &thread_wake,
-                    &thread_status,
+                    RunContext {
+                        wake: &thread_wake,
+                        status: &thread_status,
+                        generation: &generation,
+                        on_presented: &on_presented,
+                    },
                 );
             })
             .map_err(|e| format!("视频渲染线程创建失败：{e}"))?;
@@ -276,18 +287,32 @@ struct LayerState {
     pending: Option<VideoLayout>,
 }
 
+/// 渲染线程上下文：组装层注入的共享句柄打包，避免散参数。
+struct RunContext<'a> {
+    wake: &'a Arc<Wake>,
+    status: &'a Arc<Mutex<Option<String>>>,
+    generation: &'a Arc<AtomicU64>,
+    on_presented: &'a (dyn Fn(u64) + Send),
+}
+
 fn run(
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     render: RenderHandle,
     comp: Composition,
     rx: Receiver<Msg>,
-    wake: &Arc<Wake>,
-    status: &Arc<Mutex<Option<String>>>,
+    ctx: RunContext<'_>,
 ) {
+    let RunContext {
+        wake,
+        status,
+        generation,
+        on_presented,
+    } = ctx;
     // SAFETY: wake 在本线程存活期间有效，退出前清除回调。
     unsafe { render.set_update_callback(Some(on_mpv_update), Arc::as_ptr(wake) as *mut c_void) };
 
+    let mut notified_generation = 0u64;
     let mut state = LayerState {
         underlay: None,
         underlay_bg: None,
@@ -341,6 +366,16 @@ fn run(
                     debug_log(&format!("帧呈现失败，下一帧重试：{err}"));
                     set_status(status, Some(err));
                 }
+            }
+        }
+
+        // 首帧门控：真实 Present 成功才通知组装层撤遮挡，
+        // 每代次只通知一次；旧代次帧由 core 按代次丢弃。
+        if presented {
+            let current_gen = generation.load(Ordering::SeqCst);
+            if current_gen != 0 && current_gen != notified_generation {
+                notified_generation = current_gen;
+                on_presented(current_gen);
             }
         }
 
