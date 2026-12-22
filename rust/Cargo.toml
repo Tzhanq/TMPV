@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tmpv-core",
+    "crates/tmpv-player",
+    "crates/tmpv-platform",
+    "crates/tmpv-ui",
+    "crates/tmpv-app",
+]
+default-members = ["crates/tmpv-app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+tmpv-core = { path = "crates/tmpv-core" }
+tmpv-player = { path = "crates/tmpv-player" }
+tmpv-platform = { path = "crates/tmpv-platform" }
+tmpv-ui = { path = "crates/tmpv-ui" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+lto = "thin"

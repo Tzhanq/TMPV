@@ -1,0 +1,22 @@
+[package]
+name = "tmpv-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tmpv"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+tmpv-core.workspace = true
+tmpv-player.workspace = true
+tmpv-platform.workspace = true
+tmpv-ui.workspace = true
+
+[lints]
+workspace = true
