@@ -45,6 +45,15 @@ fn main() {
     });
     dispatch_effects(&player, initial_effects);
 
+    // Windows：硬解走 d3d11va，与视频层同一 D3D11 设备直通。
+    #[cfg(target_os = "windows")]
+    if let Some(player) = &player {
+        if let Err(err) = player.borrow().set_property_string("hwdec", "d3d11va") {
+            eprintln!("hwdec 设置失败（将软解）：{err}");
+        }
+    }
+    let layer_player = player.clone();
+
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
@@ -55,7 +64,12 @@ fn main() {
                     window_min_size: Some(size(px(480.0), px(300.0))),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|_| TmpvView::new(state, sink, note)),
+                move |window, cx| {
+                    cx.new(|_| {
+                        let view = TmpvView::new(state, sink, note);
+                        attach_video_layer(view, window, &layer_player)
+                    })
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);
@@ -108,4 +122,56 @@ fn smoke() {
         "平台：{}；视频后端：{}；验证状态：{}",
         caps.platform, caps.video_backend, caps.verified
     );
+}
+
+/// Windows：创建 D3D11 视频层并接矩形回调；失败如实提示并保留状态文字。
+#[cfg(target_os = "windows")]
+fn attach_video_layer(
+    view: TmpvView,
+    window: &gpui::Window,
+    player: &Option<Rc<RefCell<Player>>>,
+) -> TmpvView {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Some(player) = player else {
+        return view;
+    };
+    let hwnd = match window.window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => win32.hwnd.get(),
+            _ => {
+                eprintln!("Windows 视频层：非 Win32 窗口句柄");
+                return view;
+            }
+        },
+        Err(err) => {
+            eprintln!("Windows 视频层：窗口句柄获取失败：{err}");
+            return view;
+        }
+    };
+    match tmpv_platform::windows_video::VideoLayer::new(hwnd, &player.borrow()) {
+        Ok(layer) => {
+            let layer = Rc::new(layer);
+            let rect_layer = Rc::clone(&layer);
+            let mut view = view.with_video_rect_sink(Box::new(move |rect, scale| {
+                rect_layer.set_rect(rect, scale);
+            }));
+            view.video_layer_note = String::new();
+            // layer 随闭包存活到窗口关闭；view 持有回调即持有 layer。
+            let _ = layer;
+            view
+        }
+        Err(err) => {
+            eprintln!("Windows 视频层创建失败：{err}");
+            view
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_video_layer(
+    view: TmpvView,
+    _window: &gpui::Window,
+    _player: &Option<Rc<RefCell<Player>>>,
+) -> TmpvView {
+    view
 }

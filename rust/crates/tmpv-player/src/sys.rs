@@ -62,6 +62,22 @@ pub const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
 // mpv 0.42 新增 D3D11 后端
 pub const MPV_RENDER_PARAM_D3D11_INIT_PARAMS: c_int = 21;
 pub const MPV_RENDER_PARAM_D3D11_FBO: c_int = 22;
+pub const MPV_RENDER_PARAM_RENDERER: c_int = 23;
+
+/// render_d3d11.h（mpv 0.42+）：device 为 ID3D11Device*，
+/// libmpv 自行 AddRef，创建返回后调用方可释放自己的引用。
+#[repr(C)]
+pub struct mpv_d3d11_init_params {
+    pub device: *mut c_void,
+}
+
+/// render_d3d11.h：tex 为 ID3D11Texture2D*，须与 init 的 device 同设备、
+/// D3D11_BIND_RENDER_TARGET + D3D11_USAGE_DEFAULT、非多重采样/数组/mipmap，
+/// 支持 B8G8R8A8_UNORM 等格式，不支持 sRGB。
+#[repr(C)]
+pub struct mpv_d3d11_fbo {
+    pub tex: *mut c_void,
+}
 
 /// render_gl.h：OpenGL 初始化参数，get_proc_address 由宿主提供。
 #[repr(C)]
@@ -130,6 +146,7 @@ unsafe extern "C" {
         params: *mut mpv_render_param,
     ) -> c_int;
     pub fn mpv_render_context_free(ctx: *mut mpv_render_context);
+    pub fn mpv_render_context_report_swap(ctx: *mut mpv_render_context);
 }
 
 pub const MPV_RENDER_UPDATE_FRAME: u64 = 1;

@@ -168,7 +168,7 @@ impl AppState {
                 }
             }
             Action::TogglePlayPause => match self.status {
-                PlaybackStatus::Playing => {
+                PlaybackStatus::Playing | PlaybackStatus::Opening => {
                     self.status = PlaybackStatus::Paused;
                     effects.push(Effect::SetPaused(true));
                 }
@@ -247,7 +247,9 @@ impl AppState {
             Action::PlayerLoaded { generation, kind } => {
                 if generation == self.load_generation {
                     self.current_kind = kind;
-                    self.status = PlaybackStatus::Playing;
+                    if self.status == PlaybackStatus::Opening {
+                        self.status = PlaybackStatus::Playing;
+                    }
                 }
             }
             Action::PlayerEnded { generation } => {
@@ -321,6 +323,51 @@ mod tests {
         assert!(effects.contains(&Effect::SetWindowRect(window)));
         assert!(state.playlist_open);
         assert_eq!(state.window_mode, WindowMode::Normal);
+    }
+
+    #[test]
+    fn toolbar_actions_emit_real_effects() {
+        let mut state = AppState::default();
+        let effects = state.reduce(Action::OpenPaths(vec![
+            PathBuf::from("/m/a.mp4"),
+            PathBuf::from("/m/b.mp4"),
+        ]));
+        assert!(matches!(effects[0], Effect::LoadFile { .. }));
+        // 加载中点暂停必须真发 SetPaused，不能等事件回灌才有反应。
+        assert_eq!(
+            state.reduce(Action::TogglePlayPause),
+            vec![Effect::SetPaused(true)]
+        );
+        assert_eq!(
+            state.reduce(Action::TogglePlayPause),
+            vec![Effect::SetPaused(false)]
+        );
+        assert_eq!(state.reduce(Action::SeekBy(5.0)), vec![Effect::SeekBy(5.0)]);
+        assert_eq!(
+            state.reduce(Action::SeekBy(-5.0)),
+            vec![Effect::SeekBy(-5.0)]
+        );
+        let effects = state.reduce(Action::NextItem);
+        assert!(matches!(&effects[0], Effect::LoadFile { path, .. } if path.ends_with("b.mp4")));
+        let effects = state.reduce(Action::PreviousItem);
+        assert!(matches!(&effects[0], Effect::LoadFile { path, .. } if path.ends_with("a.mp4")));
+        assert_eq!(
+            state.reduce(Action::SetRegularSpeed(1.5)),
+            vec![Effect::SetSpeed(1.5)]
+        );
+        assert_eq!(state.effective_speed(), 1.5);
+        assert_eq!(
+            state.reduce(Action::SetVolume(110.0)),
+            vec![Effect::SetVolume(110.0)]
+        );
+        assert_eq!(
+            state.reduce(Action::ToggleFullscreen),
+            vec![Effect::SetFullscreen(true)]
+        );
+        assert_eq!(
+            state.reduce(Action::ToggleFullscreen),
+            vec![Effect::SetFullscreen(false)]
+        );
     }
 
     #[test]

@@ -184,6 +184,80 @@ impl RenderHandle {
     }
 }
 
+impl RenderHandle {
+    /// Windows D3D11 渲染上下文。device 为 ID3D11Device*，
+    /// 不得用 D3D11_CREATE_DEVICE_SINGLETHREADED 创建（d3d11va 直通需要
+    /// 多线程保护，mpv 会自行启用）。
+    ///
+    /// # Safety
+    /// device 必须是存活的 ID3D11Device 指针；渲染期间同一 immediate
+    /// context 不得被其他线程使用，mpv 不恢复 D3D11 状态。
+    pub unsafe fn new_d3d11(player: &Player, device: *mut c_void) -> Result<Self, MpvError> {
+        let api = CString::new("d3d11").expect("常量字符串");
+        let mut init = sys::mpv_d3d11_init_params { device };
+        let mut advanced: c_int = 1;
+        let mut params = [
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_API_TYPE,
+                data: api.as_ptr() as *mut c_void,
+            },
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_D3D11_INIT_PARAMS,
+                data: (&raw mut init).cast(),
+            },
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_ADVANCED_CONTROL,
+                data: (&raw mut advanced).cast(),
+            },
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        Self::create(player, &mut params)
+    }
+
+    /// D3D11 渲染一帧到交换链后缓冲纹理（ID3D11Texture2D*）。
+    ///
+    /// # Safety
+    /// tex 必须满足 render_d3d11.h 对 mpv_d3d11_fbo 的全部要求，
+    /// 且调用期间 immediate context 无其他线程使用。
+    pub unsafe fn render_d3d11(&self, tex: *mut c_void) -> Result<(), MpvError> {
+        let mut fbo = sys::mpv_d3d11_fbo { tex };
+        let mut params = [
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_D3D11_FBO,
+                data: (&raw mut fbo).cast(),
+            },
+            sys::mpv_render_param {
+                param_type: sys::MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        // SAFETY: 见函数安全约定。
+        check(unsafe { sys::mpv_render_context_render(self.ctx.as_ptr(), params.as_mut_ptr()) })
+    }
+
+    /// 设置新帧回调：回调里只能唤醒渲染线程，禁止调用 mpv_render_*。
+    ///
+    /// # Safety
+    /// callback 与 ctx 在清除回调（传 None）或释放本句柄前必须保持有效。
+    pub unsafe fn set_update_callback(
+        &self,
+        callback: Option<unsafe extern "C" fn(*mut c_void)>,
+        ctx: *mut c_void,
+    ) {
+        // SAFETY: 见函数安全约定。
+        unsafe { sys::mpv_render_context_set_update_callback(self.ctx.as_ptr(), callback, ctx) }
+    }
+
+    /// Present 后通知 mpv 实际交换时间，用于帧时序。
+    pub fn report_swap(&self) {
+        // SAFETY: ctx 有效。
+        unsafe { sys::mpv_render_context_report_swap(self.ctx.as_ptr()) }
+    }
+}
+
 impl Drop for RenderHandle {
     fn drop(&mut self) {
         // SAFETY: ctx 由 mpv_render_context_create 产生；

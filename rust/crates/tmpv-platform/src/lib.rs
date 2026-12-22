@@ -4,6 +4,8 @@
 pub mod linux;
 pub mod macos;
 pub mod windows;
+#[cfg(target_os = "windows")]
+pub mod windows_video;
 
 use tmpv_core::Rect;
 

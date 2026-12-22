@@ -4,18 +4,24 @@
 //! 效果经回调交给组装层分发给播放器/平台层。
 //! 主题：夜晚黑底 + 蓝色强调（已确认默认外观），白天为白灰。
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, Window, div, px, rgb,
 };
-use tmpv_core::{Action, AppState, Effect, MediaKind, PlaybackStatus};
+use tmpv_core::{Action, AppState, Effect, MediaKind, PlaybackStatus, Rect};
 
 /// 效果回调：组装层注入，负责把播放类效果给 player、窗口类给 platform。
 pub type EffectSink = Box<dyn FnMut(Vec<Effect>)>;
 
+/// 视频区矩形回调：逻辑像素矩形 + 缩放因子，组装层转交平台视频层。
+pub type VideoRectSink = Box<dyn FnMut(Rect, f32)>;
+
 pub struct TmpvView {
     state: AppState,
     sink: EffectSink,
+    on_video_rect: Option<VideoRectSink>,
+    last_video_rect: Option<(Rect, f32)>,
     /// 视频层状态说明（如实显示，不用假画面冒充已打通）。
     pub video_layer_note: String,
 }
@@ -25,8 +31,15 @@ impl TmpvView {
         Self {
             state,
             sink,
+            on_video_rect: None,
+            last_video_rect: None,
             video_layer_note,
         }
+    }
+
+    pub fn with_video_rect_sink(mut self, sink: VideoRectSink) -> Self {
+        self.on_video_rect = Some(sink);
+        self
     }
 
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -87,7 +100,23 @@ fn button(
 }
 
 impl Render for TmpvView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 视频区矩形：顶栏 40 + 工具栏 48，播放列表开时右侧占 280。
+        let size = window.bounds().size;
+        let playlist_w = if self.state.playlist_open { 280.0 } else { 0.0 };
+        let rect = Rect::new(
+            0.0,
+            40.0,
+            (f32::from(size.width) - playlist_w).max(1.0),
+            (f32::from(size.height) - 88.0).max(1.0),
+        );
+        let scale = window.scale_factor();
+        if self.last_video_rect != Some((rect, scale)) {
+            self.last_video_rect = Some((rect, scale));
+            if let Some(sink) = &mut self.on_video_rect {
+                sink(rect, scale);
+            }
+        }
         let palette = palette(self.state.dark_theme);
         let current_name = self
             .state
@@ -150,7 +179,7 @@ impl Render for TmpvView {
             .items_center()
             .justify_center()
             .gap(px(8.0))
-            .bg(rgb(0x000000))
+            .when(!self.video_layer_note.is_empty(), |el| el.bg(rgb(0x000000)))
             .child(div().text_color(rgb(0xffffff)).child(match kind {
                 MediaKind::StillImage => "图片".to_string(),
                 MediaKind::AnimatedImage => "动图".to_string(),
@@ -248,20 +277,53 @@ impl Render for TmpvView {
                     ),
                 )
                 .child(
-                    div()
-                        .text_color(rgb(palette.text))
-                        .child(format!("{:.2}×", self.state.effective_speed())),
+                    button(
+                        "speed",
+                        format!("{:.2}×", self.state.effective_speed()),
+                        &palette,
+                        false,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        // 常规倍速档位循环：0.50/1.00/1.50/2.00/3.00（已确认规格）。
+                        let options = [0.5, 1.0, 1.5, 2.0, 3.0];
+                        let current = view.state.regular_speed;
+                        let next = options
+                            .iter()
+                            .copied()
+                            .find(|o| *o > current + f64::EPSILON)
+                            .unwrap_or(options[0]);
+                        view.dispatch(Action::SetRegularSpeed(next), cx);
+                    })),
+                )
+                .child(
+                    button("volume-down", "音量-".to_string(), &palette, false).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            let volume = view.state.volume - 10.0;
+                            view.dispatch(Action::SetVolume(volume), cx);
+                        }),
+                    ),
                 )
                 .child(
                     div()
                         .text_color(rgb(palette.muted))
-                        .child(format!("音量 {:.0}", self.state.volume)),
+                        .child(format!("{:.0}", self.state.volume)),
+                )
+                .child(
+                    button("volume-up", "音量+".to_string(), &palette, false).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            let volume = view.state.volume + 10.0;
+                            view.dispatch(Action::SetVolume(volume), cx);
+                        }),
+                    ),
                 );
         }
         toolbar = toolbar.child(
-            button("fullscreen", "全屏".to_string(), &palette, false).on_click(
-                cx.listener(|view, _, _, cx| view.dispatch(Action::ToggleFullscreen, cx)),
-            ),
+            button("fullscreen", "全屏".to_string(), &palette, false).on_click(cx.listener(
+                |view, _, window, cx| {
+                    view.dispatch(Action::ToggleFullscreen, cx);
+                    window.toggle_fullscreen();
+                },
+            )),
         );
 
         div()

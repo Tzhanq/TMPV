@@ -20,3 +20,6 @@ tmpv-ui.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
